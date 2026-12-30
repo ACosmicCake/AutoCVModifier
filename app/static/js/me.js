@@ -1,8 +1,8 @@
 // Me: your CV, the details forms ask for, saved answers, job rules and automation. Everything saves as you go.
-import { $, $$, actions, api, busy, date, fail, html, plural, toast } from './ui.js';
-import { poll, refresh, route, saveProfile, state } from './app.js';
+import { $, $$, actions, api, busy, confirmDialog, date, dialog, fail, html, plural, toast, when } from './ui.js';
+import { NEW_SEARCH, poll, readSearch, refresh, route, saveProfile, searchForm, state } from './app.js';
 
-const SECTIONS = { cv: 'Your CV', details: 'Details for forms', answers: 'Saved answers', rules: 'Job rules', automation: 'Automation' };
+const SECTIONS = { cv: 'Your CV', details: 'Details for forms', answers: 'Saved answers', rules: 'Job rules', autopilot: 'Autopilot', automation: 'Automation' };
 const DECLINE = "I don't wish to answer";
 
 const input = (name, label, { type = 'text', placeholder = '', hint } = {}) => html`<label class="field">${label}
@@ -58,6 +58,25 @@ const views = {
             input('required_title_keywords', 'Only titles containing', { placeholder: 'analyst, researcher' }), input('blocked_description_keywords', 'Skip descriptions mentioning', { placeholder: 'security clearance' }),
             input('daily_application_limit', 'Most applications in one day', { type: 'number', hint: '0 means no limit' }))}`,
 
+    autopilot: () => {
+        const a = state.activity.autopilot;
+        const limit = Number(state.profile.daily_application_limit);
+        return html`<div class="status ${a.enabled && 'on'}"><div class="grow"><strong>${a.running ? 'Running now' : a.enabled ? `On. Looks again ${when(a.next_run_at)}` : 'Off'}</strong>
+                <span class="muted">${a.last_result || 'Finds jobs, compares them with your CV, and applies to the ones that fit.'}</span></div>
+                ${a.enabled && !a.running && html`<button type="button" class="btn" data-act="run-autopilot">Run now</button>`}
+                <button type="button" class="btn ${!a.enabled && 'primary'}" data-act="switch-autopilot">${a.enabled ? 'Turn off' : 'Turn on'}</button></div>
+            ${group('What to look for', html`<ul class="rows searches">${a.searches.map((s, i) => html`<li class="row"><div class="grow"><strong>${s.search_term}</strong>
+                <span class="muted">${[s.location || 'Anywhere', s.is_remote && 'remote', s.site_names.map((n) => n.replace('_', ' ')).join(', '), `up to ${s.results_wanted} new jobs`].filter(Boolean).join(' · ')}</span></div>
+                <button type="button" class="btn small" data-act="edit-search" data-i="${i}">Edit</button><button type="button" class="btn small" data-act="remove-search" data-i="${i}">Remove</button></li>`)}</ul>
+                <button type="button" class="btn" data-act="edit-search">Add a search</button>`)}
+            ${group('How often, and how picky', html`<div class="grid2">
+                <label class="field">Look for jobs<select data-autopilot="every_hours">${[[6, 'Every 6 hours'], [12, 'Twice a day'], [24, 'Once a day'], [72, 'Every 3 days'], [168, 'Once a week']].map(([v, l]) => html`<option value="${v}" ${a.every_hours === v && 'selected'}>${l}</option>`)}</select></label>
+                <label class="field">Only apply when the fit is<select data-autopilot="min_fit">${[[85, '85% or more: very close matches'], [70, '70% or more: good matches'], [55, '55% or more: include stretches']].map(([v, l]) => html`<option value="${v}" ${a.min_fit === v && 'selected'}>${l}</option>`)}</select></label>
+                <label class="field">Most applications each time<input type="number" min="1" max="25" data-autopilot="per_run" value="${a.per_run}"><span class="hint">${limit ? html`Your daily limit of ${limit} also counts. ` : ''}<a href="#/me/rules">Job rules</a> apply too.</span></label></div>`)}
+            ${group('Before it sends anything', toggle('auto_submit', 'Submit without asking me', "Off: forms are filled in and wait for you on Today. On: complete forms are sent straight away, to real employers and in your name. Forms with an unanswered or uncertain question still wait. This also applies when you press Apply yourself."))}
+            <p class="muted">Autopilot works while the app is running on this computer. If it was closed at the planned time, it runs soon after you open it. CAPTCHAs, sign-ins and Indeed Apply always wait for you.</p>`;
+    },
+
     automation: () => html`${group('Applying', html`
             ${toggle('auto_submit', 'Submit without asking me', 'Complete forms are sent straight away. Forms with unanswered required questions still wait for you.')}
             ${toggle('generate_cover_letter', 'Write a cover letter when a form asks for one', "If you've saved a letter for the job, that one is used.")}
@@ -73,12 +92,12 @@ const pair = (list, first = '', second = '') => html`<li data-list="${list}"><in
     ${list === 'answer_rules' ? html`<input aria-label="Answer" placeholder="Answer" value="${second}">` : html`<textarea aria-label="Answer" placeholder="Answer" rows="2">${second}</textarea>`}
     <button type="button" class="link danger-text" data-act="remove-pair">Remove</button></li>`;
 
-export function renderMe(name) {
+export function renderMe(name, stay = false) {
     const section = SECTIONS[name] ? name : 'cv';
     $('#simple').innerHTML = html`<div class="page me"><nav class="side" aria-label="Me">${Object.entries(SECTIONS).map(([key, label]) =>
             html`<a href="#/me/${key}" ${key === section && html`aria-current="page"`}>${label}${(key === 'cv' && !state.baseCv || key === 'details' && state.missing.length > 0) && html`<span class="dot" title="Needs filling in"></span>`}</a>`)}</nav>
         <div class="grow"><h1>${SECTIONS[section]} <span class="saved muted" id="saved" role="status"></span></h1><form id="me-form" novalidate>${views[section]()}</form></div></div>`;
-    $('#main').scrollTop = 0;
+    if (!stay) $('#main').scrollTop = 0;
     const form = $('#me-form');
     form.onsubmit = (event) => event.preventDefault();
     form.onchange = (event) => onChange(event.target);
@@ -100,6 +119,7 @@ async function save(changes) {
 }
 
 function onChange(el) {
+    if (el.dataset.autopilot) { saveAutopilot({ [el.dataset.autopilot]: el.value }); return; }
     if (el.closest('.pairs')) { savePairs(el.closest('.pairs').id); return; }
     if (!el.name) return;
     const { name } = el;
@@ -108,6 +128,43 @@ function onChange(el) {
         if (el.isConnected && el.type !== 'checkbox' && document.activeElement !== el) el.value = state.profile[name] ?? '';
         if (route().rest[0] === 'details') $('.side [href="#/me/details"] .dot')?.toggleAttribute('hidden', !state.missing.length);
     });
+}
+
+// --- Autopilot ------------------------------------------------------------------------------------
+async function saveAutopilot(changes) {
+    const { autopilot } = await api('/api/autopilot', { method: 'PATCH', json: changes });
+    state.activity.autopilot = autopilot;
+    if (route().rest[0] === 'autopilot') { renderMe('autopilot', true); $('#saved').textContent = 'Saved'; }
+    poll(); // it may start right away
+}
+actions['edit-search'] = (el) => {
+    const searches = [...state.activity.autopilot.searches];
+    const i = el.dataset.i === undefined ? searches.length : Number(el.dataset.i);
+    const old = searches[i];
+    return dialog({
+        title: old ? 'Edit search' : 'Add a search', ok: 'Save',
+        body: searchForm(old ? { ...old, hours_old: String(old.hours_old || ''), job_type: old.job_type || '' } : { ...NEW_SEARCH, hours_old: '72' }),
+        async onSubmit(data) {
+            searches[i] = readSearch(data);
+            if (!searches[i].search_term.trim()) throw new Error('What kind of job should it look for?');
+            await saveAutopilot({ searches });
+        },
+    });
+};
+actions['remove-search'] = (el) => saveAutopilot({ searches: state.activity.autopilot.searches.filter((_, i) => i !== Number(el.dataset.i)) });
+actions['switch-autopilot'] = async (el) => {
+    const a = state.activity.autopilot;
+    if (!a.enabled && a.searches.length) {
+        const how = state.profile.auto_submit ? `Up to ${a.per_run} complete applications are sent each time without asking you first.`
+            : `Up to ${a.per_run} forms are filled in each time and wait for you to check. Nothing is sent without you.`;
+        if (!(await confirmDialog('Turn on autopilot?', `The first search starts within a minute. ${how}`, 'Turn on'))) return;
+    }
+    await busy(el, 'Saving', () => saveAutopilot({ enabled: !a.enabled }));
+};
+/** Called when autopilot's state changes in the background. */
+export function updateAutopilot() {
+    const editing = $('#me-form')?.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName);
+    if (route().rest[0] === 'autopilot' && !editing) renderMe('autopilot', true);
 }
 
 // --- Answers -------------------------------------------------------------------------------------

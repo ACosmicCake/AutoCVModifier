@@ -127,6 +127,17 @@ def _keyword_answer(label: str, kind: str, profile: dict) -> str | None:
     return best[1] if best else None
 
 
+# Facts only the user knows. If they aren't in the profile the field stays blank rather than being guessed.
+NEVER_GUESS_RE = re.compile(r"linkedin|github|portfolio|personal\s*(web)?site|^website|^e-?mail|^(mobile\s*|cell\s*|home\s*)?(phone|telephone)|"
+                            r"street\s*address|^address|zip|postal|date of birth|social security|\bssn\b|passport|"
+                            r"(salary|compensation|pay) (expectation|requirement)|(desired|expected) (salary|compensation|pay)", re.I)
+
+
+def _never_guess(field: dict) -> bool:
+    return field["kind"] in ("text", "textarea", "email", "tel", "url", "number", "date") and \
+        (field["kind"] in ("email", "tel") or bool(NEVER_GUESS_RE.search(field.get("label") or "")))
+
+
 def _saved_answer(label: str, profile: dict) -> str | None:
     best, best_ratio = None, 0.0
     for item in profile.get("custom_answers") or []:
@@ -275,7 +286,7 @@ def plan_fields(fields: list[dict], profile: dict, cv_json: dict, job: dict, fil
             continue
         if value not in (None, ""):
             entry.update(value=value, source=source)
-        elif field["kind"] != "file":
+        elif field["kind"] != "file" and not _never_guess(field):
             needs_llm.append(field)
         plan.append(entry)
 

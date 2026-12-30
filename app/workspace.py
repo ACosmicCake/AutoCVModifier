@@ -7,6 +7,7 @@ import uuid
 
 from flask import jsonify, request, send_file
 
+from . import autopilot as autopilot_module
 from . import database
 from .autoapply import store as application_store
 from .autoapply.manager import write_text_pdf
@@ -36,6 +37,9 @@ def register(app, autoapply, services):
     """Adds the workspace routes. `services` holds the helpers shared with the older endpoints in main.py."""
     tasks = TaskManager(app.config["BATCH_MAX_WORKERS"])
     app.extensions["tasks"] = tasks
+    autopilot = autopilot_module.register(app, tasks, autoapply, services)
+    if not app.config.get("TESTING"):
+        autopilot.start_schedule()
 
     def error(message, status_code):
         return jsonify({"error": message}), status_code
@@ -110,7 +114,8 @@ def register(app, autoapply, services):
         applications = application_store.list_applications(30)
         for application in applications:
             application["tab_open"] = autoapply.tab_open(application["id"])
-        return jsonify({"tasks": tasks.all(), "applications": applications, "worker": autoapply.status()})
+        return jsonify({"tasks": tasks.all(), "applications": applications, "worker": autoapply.status(),
+                        "autopilot": autopilot.status()})
 
     # --- The user's own CV ------------------------------------------------------------
     @app.route("/api/base-cv", methods=["GET"])

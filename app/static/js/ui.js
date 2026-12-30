@@ -141,6 +141,15 @@ export const store = {
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** A nearby time in words: "today at 14:00", "tomorrow at 09:30". */
+export function when(value) {
+    const time = new Date(value);
+    if (time <= Date.now() + 60e3) return 'in a moment';
+    const days = Math.round((new Date(time).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400e3);
+    const clock = time.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return `${days === 0 ? 'today' : days === 1 ? 'tomorrow' : date(time.toISOString())} at ${clock}`;
+}
+
 export function date(value) {
     const parsed = value && new Date(String(value).replace(' ', 'T'));
     if (!parsed || isNaN(parsed)) return '';

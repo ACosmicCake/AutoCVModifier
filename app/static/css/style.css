@@ -130,6 +130,7 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .menu > div { position: absolute; right: 0; top: calc(100% + 5px); z-index: 5; min-width: 190px; padding: 5px; background: var(--card); border: 1px solid var(--strong-line); border-radius: var(--radius); box-shadow: 0 8px 24px rgb(0 0 0 / .16); }
 .menu button { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px; background: none; text-align: left; }
 .menu button:hover { background: var(--sunk); }
+.fit { margin: 10px 0 0; max-width: 72ch; }
 .note { margin: 12px 0 0; padding: 9px 12px; background: var(--amber-wash); color: var(--amber); border-radius: var(--radius); }
 .note a { color: inherit; }
 .tabs { display: flex; gap: 22px; margin: 18px 0 20px; border-bottom: 1px solid var(--line); overflow-x: auto; }
@@ -178,6 +179,12 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .drop.loading { opacity: .5; pointer-events: none; }
 #cv-text { margin-bottom: 10px; font-size: 14px; }
 .pairs li { display: grid; grid-template-columns: 1fr 1.5fr auto; align-items: start; gap: 8px; margin-bottom: 8px; }
+
+.searches { margin-bottom: 12px; }
+.status { padding: 14px 16px; margin-bottom: 26px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.status > .grow { flex-basis: 260px; }
+.status.on { background: var(--accent-wash); border-color: transparent; }
+.status .muted { display: block; }
 
 /* Dialogs and messages */
 dialog { width: min(560px, calc(100vw - 28px)); max-height: calc(100dvh - 40px); padding: 22px 24px; border: 1px solid var(--line); border-radius: 11px; background: var(--card); color: var(--ink); }
