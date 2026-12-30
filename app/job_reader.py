@@ -20,7 +20,7 @@ class JobReadError(Exception):
     """The message is safe to show to the user."""
 
 
-def _text(html: str) -> str:
+def html_to_text(html: str) -> str:
     soup = BeautifulSoup(html or "", "html.parser")
     for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "svg", "form", "code", "template"]):
         tag.decompose()
@@ -72,10 +72,10 @@ def parse_job_page(html: str) -> dict:
                 "company": (company.get("name") if isinstance(company, dict) else company) or "",
                 "location": _location(posting),
                 # Some sites escape the description's HTML a second time.
-                "description": _text(BeautifulSoup(posting.get("description") or "", "html.parser").get_text()
+                "description": html_to_text(BeautifulSoup(posting.get("description") or "", "html.parser").get_text()
                                      if "&lt;" in (posting.get("description") or "") else posting.get("description") or ""),
             }
-    return {"title": "", "company": "", "location": "", "description": _text(str(soup.find("main") or soup.body or soup))}
+    return {"title": "", "company": "", "location": "", "description": html_to_text(str(soup.find("main") or soup.body or soup))}
 
 
 def fetch_job(url: str) -> dict:

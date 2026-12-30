@@ -1,11 +1,11 @@
 // Entry point: shared state, navigation, and keeping the screens up to date with background work.
 import { $, $$, actions, api, dialog, fail, html, plural, store, toast } from './ui.js';
 import { renderJobs, showJob, updateJobs } from './jobs.js';
-import { renderMe, updateAutopilot } from './me.js';
+import { renderMe, updateMe } from './me.js';
 import { renderToday } from './today.js';
 
 export const state = {
-    jobs: [], baseCv: null, missing: [], providers: {}, profile: {},
+    jobs: [], following: 0, baseCv: null, missing: [], providers: {}, profile: {},
     activity: { tasks: [], applications: [], worker: { awaiting_review: [] }, autopilot: { enabled: false, searches: [] } },
 };
 
@@ -62,11 +62,11 @@ function updateBadge() {
 // --- Data ---------------------------------------------------------------------------------
 export async function refresh() {
     const data = await api('/api/workspace');
-    Object.assign(state, { jobs: data.jobs, baseCv: data.base_cv, missing: data.missing, providers: data.providers });
+    Object.assign(state, { jobs: data.jobs, baseCv: data.base_cv, missing: data.missing, providers: data.providers, following: data.following });
     updateBadge();
     if (route().screen === 'jobs') updateJobs();
     else if (route().screen === 'today') renderToday();
-    else updateAutopilot();
+    else updateMe();
 }
 
 const active = (application) => ['queued', 'running', 'needs_attention', 'ready_for_review'].includes(application.status);
@@ -88,6 +88,9 @@ function announce(before, after) {
             toast((found ? `Saved ${plural(found, 'new job')}.` : 'No new jobs this time.') +
                 (skipped ? ` ${plural(skipped, 'job')} skipped by your rules.` : ''),
                   { type: found ? 'success' : 'info', href: found && '#/jobs', link: 'See them' });
+        } else if (task.kind === 'companies' && task.status === 'done') {
+            const { found } = task.result;
+            toast(found ? `Found ${plural(found, 'company', 'companies')} with a careers page the app can search.` : 'No new companies found.', { type: 'success', href: found && '#/me/companies', link: 'Choose' });
         } else if (task.kind === 'autopilot' && task.status === 'done') {
             toast(`Autopilot: ${task.result.message}`, { type: 'success', href: '#/today', link: 'Today' });
         } else if (task.status === 'failed') toast(task.message, { type: 'error' });
@@ -176,13 +179,13 @@ actions['cancel-task'] = async (el) => {
     await poll();
 };
 
-const SITES = { linkedin: 'LinkedIn', indeed: 'Indeed', glassdoor: 'Glassdoor', zip_recruiter: 'ZipRecruiter', google: 'Google' };
+const SITES = { company: 'Company websites', linkedin: 'LinkedIn', indeed: 'Indeed', glassdoor: 'Glassdoor', zip_recruiter: 'ZipRecruiter', google: 'Google' };
 
 /** The form for a job search, used for one-off searches and for autopilot's. */
 export function searchForm(last) {
     const option = (name, value, label) => html`<option value="${value}" ${last[name] === value && 'selected'}>${label}</option>`;
     return html`
-            <label class="field">Job title or keywords<input name="search_term" value="${last.search_term}" placeholder="policy analyst" autofocus></label>
+            <label class="field">Job title or keywords<input name="search_term" value="${last.search_term}" placeholder="policy analyst" autofocus><span class="hint">On company websites, separate titles with commas: policy analyst, researcher</span></label>
             <label class="field">Location<input name="location" value="${last.location}" placeholder="New York, NY"></label>
             <div class="grid2">
                 <label class="field">New jobs to save<input name="results_wanted" type="number" min="1" max="100" value="${last.results_wanted}"></label>
@@ -192,18 +195,18 @@ export function searchForm(last) {
                     .map(([v, l]) => option('job_type', v, l))}</select></label>
             </div>
             <fieldset class="checks"><legend>Sites</legend>${Object.entries(SITES).map(([value, label]) => html`
-                <label><input type="checkbox" name="site_names" value="${value}" ${last.site_names?.includes(value) && 'checked'}> ${label}</label>`)}</fieldset>
+                <label><input type="checkbox" name="site_names" value="${value}" ${last.site_names?.includes(value) && 'checked'}> ${label}${value === 'company' && html` <span class="muted">(${state.following ? `${state.following} followed` : 'none followed yet'})</span>`}</label>`)}</fieldset>
             <fieldset class="checks"><legend>Only show</legend>
                 <label><input type="checkbox" name="is_remote" value="true" ${last.is_remote && 'checked'}> Remote</label>
                 <label><input type="checkbox" name="easy_apply" value="true" ${last.easy_apply && 'checked'}> Easy Apply</label></fieldset>`;
 }
-export const NEW_SEARCH = { site_names: ['linkedin', 'indeed'], results_wanted: '10' };
+export const newSearch = () => ({ site_names: [...(state.following ? ['company'] : []), 'linkedin', 'indeed'], results_wanted: '10' });
 export const readSearch = (data) => ({ ...Object.fromEntries(data), site_names: data.getAll('site_names') });
 
 actions['find-jobs'] = () => dialog({
         title: 'Find jobs',
         ok: 'Search',
-        body: searchForm(store.get('search', NEW_SEARCH)),
+        body: searchForm(store.get('search', newSearch())),
         async onSubmit(data) {
             const search = readSearch(data);
             await api('/api/tasks/find-jobs', { method: 'POST', json: search });

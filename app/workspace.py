@@ -39,6 +39,7 @@ def register(app, autoapply, services):
     """Adds the workspace routes. `services` holds the helpers shared with the older endpoints in main.py."""
     tasks = TaskManager(app.config["BATCH_MAX_WORKERS"])
     app.extensions["tasks"] = tasks
+    services["companies"].register(app, tasks)
     autopilot = autopilot_module.register(app, tasks, autoapply, services)
     if not app.config.get("TESTING"):
         autopilot.start_schedule()
@@ -111,7 +112,8 @@ def register(app, autoapply, services):
             job["tailoring"] = job["id"] in tailoring
         base = database.get_base_cv()
         return jsonify({"jobs": jobs, "base_cv": {"filename": base["filename"], "updated_at": base["updated_at"]} if base else None,
-                        "missing": profile_completeness(get_profile()), "providers": provider_status()})
+                        "missing": profile_completeness(get_profile()), "providers": provider_status(),
+                        "following": len(services["companies"].followed())})
 
     @app.route("/api/activity", methods=["GET"])
     def api_activity():
@@ -400,6 +402,8 @@ def register(app, autoapply, services):
             return error("What kind of job are you looking for?", 400)
         if not search["site_names"]:
             return error("Pick at least one site.", 400)
+        if search["site_names"] == ["company"] and not services["companies"].followed():
+            return error("Follow some companies first, under Me, Companies.", 400)
         if any(t["kind"] == "find" and t["status"] == "running" for t in tasks.all()):
             return error("A search is already running. You can follow it on Today.", 409)
         label = f"Searching for {search['search_term']}" + (f" in {search['location']}" if search["location"] else "")
