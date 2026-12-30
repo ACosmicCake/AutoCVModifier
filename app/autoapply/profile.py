@@ -58,12 +58,21 @@ DEFAULT_PROFILE = {
     "blocked_description_keywords": "",
     "daily_application_limit": "25",
 
+    # How the app works
+    "model": "",                    # empty = the default model
+    "include_summary": False,
+    "auto_submit": False,
+
     # LinkedIn Easy Apply (against LinkedIn's terms; off by default)
     "allow_linkedin_easy_apply": False,
     "follow_companies": False,
 }
 
 PROFILE_FIELD_NAMES = set(DEFAULT_PROFILE)
+# Settings about the app rather than facts about the applicant; never sent to the model.
+SETTING_FIELDS = {"generate_cover_letter", "blacklist_companies", "blacklist_title_keywords", "required_title_keywords",
+                  "blocked_description_keywords", "daily_application_limit", "model", "include_summary", "auto_submit",
+                  "allow_linkedin_easy_apply", "follow_companies"}
 LIST_FIELDS = {"custom_answers": ("question", "answer"), "answer_rules": ("keyword", "answer")}
 
 
@@ -165,6 +174,29 @@ def profile_from_cv(cv_json: dict) -> dict:
         if len(year) == 4:
             suggestions["graduation_year"] = year
     return {k: v for k, v in suggestions.items() if v}
+
+
+def profile_from_text(text: str) -> dict:
+    """Suggests contact details from a CV's plain text: only what can be recognised for certain."""
+    suggestions = {}
+    patterns = {
+        "email": r"[\w.+-]+@[\w-]+\.[\w.-]*\w",
+        "phone": r"(?<!\d)(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)",
+        "linkedin_url": r"(?:https?://)?(?:www\.)?linkedin\.com/in/[\w%-]+",
+        "github_url": r"(?:https?://)?(?:www\.)?github\.com/[\w-]+",
+    }
+    for key, pattern in patterns.items():
+        match = re.search(pattern, text, re.I)
+        if match:
+            suggestions[key] = match.group(0).strip()
+    # A CV normally opens with the person's name on a line of its own.
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    words = first_line.split()
+    if 2 <= len(words) <= 5 and all(re.fullmatch(r"[^\W\d_][^\d_@/|]*", word) for word in words) and \
+            not re.search(r"curriculum|resume|résumé|\bcv\b", first_line, re.I):
+        first_line = first_line.title() if first_line.isupper() else first_line
+        suggestions["first_name"], suggestions["last_name"] = first_line.split()[0], first_line.split()[-1]
+    return suggestions
 
 
 def add_saved_answer(question: str, answer: str) -> dict:

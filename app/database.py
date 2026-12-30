@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import sqlite3
 from datetime import date, datetime
 
@@ -84,15 +85,47 @@ def init_db():
         ''')
         conn.execute("CREATE INDEX IF NOT EXISTS idx_applications_job_id ON applications (job_id);")
 
-        # Simple migration for databases created before the 'applied' column existed.
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
-        if "applied" not in columns:
-            conn.execute("ALTER TABLE jobs ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;")
-            logger.info("Column 'applied' added to 'jobs' table.")
+        # The user's own CV, which every tailored CV starts from.
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS base_cv (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                filename TEXT NOT NULL,
+                content TEXT NOT NULL,
+                updated_at TIMESTAMP
+            )
+        ''')
+        # Things written for one job: its cover letter, and answered questions (as JSON).
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS job_documents (
+                job_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                content TEXT NOT NULL,
+                updated_at TIMESTAMP,
+                PRIMARY KEY (job_id, kind),
+                FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE CASCADE
+            )
+        ''')
+
+        # Simple migrations: add columns that older databases don't have yet.
+        _add_missing_columns(conn, "jobs", {
+            "applied": "INTEGER NOT NULL DEFAULT 0",
+            "applied_at": "TIMESTAMP",
+            "outcome": "TEXT",
+            "notes": "TEXT",
+        })
+        _add_missing_columns(conn, "generated_cvs", {"created_at": "TIMESTAMP"})
         conn.commit()
     finally:
         conn.close()
     logger.info("Database initialized at %s", DATABASE_NAME)
+
+
+def _add_missing_columns(conn, table: str, columns: dict[str, str]):
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, definition in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition};")
+            logger.info("Column '%s' added to '%s' table.", name, table)
 
 
 def save_job(job_data):
@@ -147,7 +180,8 @@ def toggle_applied_status(job_id: int) -> dict | None:
         if job is None:
             return None
         new_status = 1 - job['applied']
-        conn.execute("UPDATE jobs SET applied = ? WHERE id = ?", (new_status, job_id))
+        conn.execute("UPDATE jobs SET applied = ?, applied_at = ? WHERE id = ?",
+                     (new_status, datetime.now() if new_status else None, job_id))
         conn.commit()
         return {"id": job_id, "applied": new_status}
     except sqlite3.Error as e:
@@ -162,9 +196,9 @@ def save_generated_cv(job_id: int, cv_filename: str, tailored_cv_json: str) -> i
     conn = get_db_connection()
     try:
         cursor = conn.execute('''
-            INSERT INTO generated_cvs (job_id, cv_filename, tailored_cv_json)
-            VALUES (?, ?, ?)
-        ''', (job_id, cv_filename, tailored_cv_json))
+            INSERT INTO generated_cvs (job_id, cv_filename, tailored_cv_json, created_at)
+            VALUES (?, ?, ?, ?)
+        ''', (job_id, cv_filename, tailored_cv_json, datetime.now()))
         conn.commit()
         logger.info("Generated CV for job ID %s saved: %s", job_id, cv_filename)
         return cursor.lastrowid
@@ -208,7 +242,7 @@ def get_job(job_id: int) -> dict | None:
     conn = get_db_connection()
     try:
         row = conn.execute('''
-            SELECT id, title, company, location, description, url, source, date_scraped, applied
+            SELECT id, title, company, location, description, url, source, date_scraped, applied, applied_at, outcome, notes
             FROM jobs WHERE id = ?
         ''', (job_id,)).fetchone()
         return dict(row) if row else None
@@ -220,7 +254,8 @@ def set_applied(job_id: int, applied: bool = True):
     """Sets (rather than toggles) a job's applied status."""
     conn = get_db_connection()
     try:
-        conn.execute("UPDATE jobs SET applied = ? WHERE id = ?", (1 if applied else 0, job_id))
+        conn.execute("UPDATE jobs SET applied = ?, applied_at = CASE WHEN ? THEN COALESCE(applied_at, ?) END WHERE id = ?",
+                     (1 if applied else 0, applied, datetime.now(), job_id))
         conn.commit()
     finally:
         conn.close()
@@ -240,7 +275,8 @@ def get_job_apply_url(job_id: int) -> str | None:
     except json.JSONDecodeError:
         raw = {}
     direct = raw.get("job_url_direct") if isinstance(raw, dict) else None
-    return direct or row["url"]
+    url = direct or row["url"]
+    return url if str(url).lower().startswith(("http://", "https://")) else None  # pasted jobs may have no link
 
 
 def delete_job(job_id: int) -> bool:
@@ -303,6 +339,117 @@ def get_jobs(filters=None):
     except sqlite3.Error as e:
         logger.error("Database error while fetching jobs: %s", e)
         return []
+    finally:
+        conn.close()
+
+
+def list_job_summaries() -> list[dict]:
+    """Every job without its description, for the job list."""
+    conn = get_db_connection()
+    try:
+        return [dict(row) for row in conn.execute("""
+            SELECT j.id, j.title, j.company, j.location, j.source, j.date_scraped, j.applied, j.applied_at, j.outcome,
+                   EXISTS (SELECT 1 FROM generated_cvs g WHERE g.job_id = j.id) AS has_cv
+            FROM jobs j ORDER BY j.date_scraped DESC, j.id DESC
+        """)]
+    finally:
+        conn.close()
+
+
+def search_job_ids(text: str) -> list[int]:
+    """Ids of jobs whose title, company, location or description contains the text."""
+    pattern = "%" + re.sub(r"([%_\\\\])", r"\\\1", text) + "%"
+    conn = get_db_connection()
+    try:
+        return [row[0] for row in conn.execute(
+            "SELECT id FROM jobs WHERE title LIKE ?1 ESCAPE '\\' OR company LIKE ?1 ESCAPE '\\' "
+            "OR location LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\'", (pattern,))]
+    finally:
+        conn.close()
+
+
+def update_job(job_id: int, fields: dict) -> bool:
+    """Updates a job's editable columns. Raises sqlite3.IntegrityError if the URL belongs to another job."""
+    allowed = {k: v for k, v in fields.items() if k in ("title", "company", "location", "description", "url", "notes", "outcome")}
+    if not allowed:
+        return True
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(f"UPDATE jobs SET {', '.join(f'{k} = ?' for k in allowed)} WHERE id = ?", (*allowed.values(), job_id))
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def list_cvs(job_id: int) -> list[dict]:
+    """Every CV version of a job, newest first."""
+    conn = get_db_connection()
+    try:
+        return [dict(row) for row in conn.execute(
+            "SELECT id, cv_filename, created_at FROM generated_cvs WHERE job_id = ? ORDER BY id DESC", (job_id,))]
+    finally:
+        conn.close()
+
+
+def get_cv(cv_id: int) -> dict | None:
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM generated_cvs WHERE id = ?", (cv_id,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_cv_by_filename(cv_filename: str) -> dict | None:
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM generated_cvs WHERE cv_filename = ? ORDER BY id DESC LIMIT 1", (cv_filename,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_base_cv() -> dict | None:
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT filename, content, updated_at FROM base_cv WHERE id = 1").fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def save_base_cv(filename: str, content: str):
+    conn = get_db_connection()
+    try:
+        conn.execute("INSERT INTO base_cv (id, filename, content, updated_at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE "
+                     "SET filename = excluded.filename, content = excluded.content, updated_at = excluded.updated_at",
+                     (filename, content, datetime.now()))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_document(job_id: int, kind: str) -> str | None:
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT content FROM job_documents WHERE job_id = ? AND kind = ?", (job_id, kind)).fetchone()
+        return row["content"] if row else None
+    finally:
+        conn.close()
+
+
+def save_document(job_id: int, kind: str, content: str):
+    """Saves a job's document; empty content removes it."""
+    conn = get_db_connection()
+    try:
+        if content:
+            conn.execute("INSERT INTO job_documents (job_id, kind, content, updated_at) VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT(job_id, kind) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at",
+                         (job_id, kind, content, datetime.now()))
+        else:
+            conn.execute("DELETE FROM job_documents WHERE job_id = ? AND kind = ?", (job_id, kind))
+        conn.commit()
     finally:
         conn.close()
 

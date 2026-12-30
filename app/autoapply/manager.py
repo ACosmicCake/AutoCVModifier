@@ -18,10 +18,11 @@ from collections import defaultdict, deque
 from datetime import datetime
 
 from .. import database
+from ..cv_files import ensure_cv_pdf
 from ..cv_utils import generate_cover_letter
 from . import store
 from .engine import (ApplyContext, ApplyFailed, Cancelled, Engine, MarkedSubmitted, NeedsManualStep, SUBMIT_RE,
-                     BARE_APPLY_RE, find_button, is_confirmation, snapshot)
+                     BARE_APPLY_RE, fill_field, find_button, is_confirmation, snapshot)
 from .profile import get_profile
 
 logger = logging.getLogger(__name__)
@@ -123,14 +124,31 @@ class AutoApplyManager:
         self.ensure_started()
         self.queue.put(OPEN_BROWSER)
 
-    def send_command(self, app_id: int, command: str):
+    def tab_open(self, app_id: int) -> bool:
+        """Whether the worker still holds this application's browser tab."""
+        return app_id in self.parked or app_id == self.current_app_id
+
+    def send_command(self, app_id: int, command) -> str | None:
+        """Passes a command to the worker. Returns a message if it can't be carried out.
+        `command` is a name, or {"set_field": id, "value": ...} for a form waiting for review."""
+        app = store.get_application(app_id)
+        if app and app["status"] == "ready_for_review" and not self.tab_open(app_id):
+            # The tab was closed, so there's no worker left to act on the command.
+            if command == "cancel":
+                store.update_application(app_id, status="cancelled", message="Cancelled")
+            elif command == "mark_submitted":
+                store.update_application(app_id, status="submitted", message="Marked as submitted.")
+                if app.get("job_id"):
+                    database.set_applied(app["job_id"], True)
+            else:
+                return "The form's browser tab was closed. Fill it again to continue."
+            return None
         with self._lock:
             self._commands[app_id].append(command)
         # Cancelling a queued application takes effect immediately.
-        if command == "cancel":
-            app = store.get_application(app_id)
-            if app and app["status"] == "queued":
-                store.update_application(app_id, status="cancelled", message="Cancelled before it started")
+        if command == "cancel" and app and app["status"] == "queued":
+            store.update_application(app_id, status="cancelled", message="Cancelled before it started")
+        return None
 
     def status(self) -> dict:
         return {
@@ -273,6 +291,12 @@ class AutoApplyManager:
                     self.parked.pop(app_id)
                     self._set_status(app_id, "ready_for_review", "The browser tab was closed. Mark it submitted if you applied.")
                     continue
+                if isinstance(command, dict):
+                    self._change_answer(app_id, page, command["set_field"], command["value"])
+                    continue
+                if command == "show":
+                    page.bring_to_front()
+                    continue
                 if command == "submit":
                     snap = snapshot(page)
                     button = find_button(snap, SUBMIT_RE) or find_button(snap, BARE_APPLY_RE)
@@ -303,6 +327,22 @@ class AutoApplyManager:
                     self.parked.pop(app_id, None)
                     self._set_status(app_id, "ready_for_review", "The browser was closed. Mark it submitted if you applied.")
 
+    def _change_answer(self, app_id, page, field_id, value):
+        """Types the user's corrected answer into the open form."""
+        snap = snapshot(page)
+        field = next((f for f in snap["fields"] if f["id"] == field_id), None)
+        if field is None:
+            self._set_status(app_id, "ready_for_review", "That question is on an earlier page of the form. Change it in the browser window.")
+            return
+        ok, detail = fill_field(snap, field, value, page)
+        fields = store.get_application(app_id)["fields"]
+        for entry in fields:
+            if entry["id"] == field_id:
+                entry.update({"value": detail, "source": "you", "confidence": "high", "status": "filled", "detail": None} if ok
+                             else {"status": "error", "detail": detail})
+        store.update_application(app_id, fields=fields, message="Answer updated in the form." if ok
+                                 else f"Couldn't change that answer: {detail}")
+
     # --- Context ------------------------------------------------------------------------
     def _build_context(self, app: dict) -> ApplyContext:
         app_id = app["id"]
@@ -310,8 +350,8 @@ class AutoApplyManager:
         job = database.get_job(app["job_id"]) if app.get("job_id") else None
         job = job or {"title": "", "company": "", "description": ""}
 
-        pdf_path = os.path.join(self.config["GENERATED_PDFS_FOLDER"], app["cv_filename"] or "")
-        if not app["cv_filename"] or not os.path.isfile(pdf_path):
+        pdf_path = ensure_cv_pdf(app["cv_filename"], self.config["GENERATED_PDFS_FOLDER"])
+        if not pdf_path:
             raise ApplyFailed("The tailored CV PDF for this job is missing. Generate the CV again.")
         cv_json = load_cv_json(app["cv_filename"], self.config["GENERATED_JSONS_FOLDER"])
 
@@ -322,7 +362,12 @@ class AutoApplyManager:
         shutil.copyfile(pdf_path, resume_path)
 
         def cover_letter_factory():
-            text = generate_cover_letter(cv_json, job.get("description") or "", app.get("model"))
+            # A letter already saved for this job is the one the user approved, so it's the one sent.
+            text = database.get_document(app["job_id"], "cover_letter") if app.get("job_id") else None
+            if not text:
+                text = generate_cover_letter(cv_json, job.get("description") or "", app.get("model"))
+                if app.get("job_id"):
+                    database.save_document(app["job_id"], "cover_letter", text)
             pdf = os.path.join(uploads, f"{person}_Cover_Letter.pdf")
             write_text_pdf(text, pdf)
             return text, pdf

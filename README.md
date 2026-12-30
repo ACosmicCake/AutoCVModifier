@@ -1,47 +1,39 @@
 # AI CV Tailor & Job Assistant
 
-A local web app that tailors your CV to a specific job with an LLM, renders it as a clean PDF, writes cover letters and application answers, and helps you scrape and track job listings.
+A local web app that keeps everything about a job application in one place: the posting, a CV tailored to it, the cover letter, and the filled-in application form.
 
-## Features
+## How it works
 
-* **Tailor your CV** to a pasted job description or to a job you saved. Upload a PDF, DOCX, TXT or JSON CV, or paste the text.
-* **Choose your model**: Google Gemini directly, or any model on [OpenRouter](https://openrouter.ai/models) (Claude, GPT, Grok, Kimi, Qwen, DeepSeek, free models, or a custom model id).
-* **Truthful by design**: the prompt reframes and prioritises your real experience. It doesn't invent employers, titles, dates or numbers.
-* **Optional summary section**, toggled per run.
-* **Review and edit**: preview the PDF, edit the tailored content (JSON) and re-render the PDF, and download the JSON.
-* **Cover letters and application answers**, one answer per question, with copy buttons.
-* **Job scraping** from LinkedIn, Indeed, Glassdoor, ZipRecruiter and Google (via JobSpy), with "posted within" and remote filters. Results are saved to a local SQLite database without duplicates.
-* **Job tracker**: live search and filters, applied/not-applied status, delete, and one-click "Tailor CV" for any saved job.
-* **Batch generation**: select several jobs and generate a tailored CV for each (in parallel); each CV is linked to its job.
-* **Auto apply**: opens the employer's application page in Chrome, uploads your tailored CV, and fills the form from your applicant profile, CV and the job description (see below).
+The app has three screens.
 
-## Auto apply
+* **Today** shows what needs you, what is running, and what to pick up next. On first use it walks you through setting up.
+* **Jobs** is your list on the left and the selected job on the right, with its description, CV, cover letter and application. One main button always offers the next step.
+* **Me** holds your own CV (added once), the details forms ask for, saved answers, job rules, and automation settings. Everything there saves as you go.
 
-1. Fill in the **Applicant profile** (section 4). "Fill blanks from my tailored CV" copies your name, email, phone and links from a CV. Add eligibility answers, optional EEO answers (they default to "I don't wish to answer"), extra context, and saved answers for questions you get often.
-2. Generate a tailored CV for a job, then press **Auto apply** on the job card (or select several jobs and use **Auto apply** in the bottom bar).
-3. A Chrome window opens the job's own application page (the employer's site when the scraper found one, rather than the job board). The app:
-   * clicks through "Apply" buttons and multi-page forms,
-   * fills standard fields from your profile (name, contact, links, location, work authorization, sponsorship, EEO, "how did you hear"),
-   * uploads your CV as `First_Last_Resume.pdf` and, if a form asks, writes and attaches a tailored cover letter,
-   * asks the selected model to answer the remaining questions truthfully from your CV and profile (reusing your saved answers word for word),
-   * re-fills fields the form rejects, then shows you every answer with its source in the **Applications** list, with uncertain AI answers highlighted.
-4. By default it stops before submitting: review the form in the Chrome window and submit it yourself, or press **Submit now** in the app. Turn on **Submit automatically** to skip the review (forms with unanswered required questions still wait for you). The app detects the confirmation page and marks the job as applied.
+A job moves through these stages: **Saved**, **CV ready**, **To review**, **Applied**, then **Interview**, **Offer** or **Rejected**.
 
-Answering questions, in order of priority:
-1. **Saved answers**: whole questions you've answered before. Press **Save** next to any answer in an application's "What was filled" table to add it.
-2. **Answer rules**: "any question containing this keyword gets this answer", e.g. `Python` &rarr; `3` (years) or `English` &rarr; `Native or bilingual`. Numeric answers only apply to "how many years" style questions. **Import EasyApplyJobsBot answers** reads that bot's `additionalQuestions.yaml` (names and contact details in it are skipped; they come from your profile).
-3. **Your profile**: contact details, links, location, phone country code, work authorization, sponsorship, EEO, and so on.
-4. **The AI**, for everything else, using your CV, profile and the job description.
+1. **Add jobs** with "Find jobs" (LinkedIn, Indeed, Glassdoor, ZipRecruiter and Google, through JobSpy) or "Paste a job" (a link or a description).
+2. **Tailor my CV** writes a version of your CV for that job in the background. The prompt reframes your real experience and tells the model not to invent employers, titles, dates or numbers. Edit the result in ordinary fields; every version is kept.
+3. **Apply** opens the employer's own form in a Chrome window, uploads the CV, attaches the cover letter if the form asks for one, and fills in the answers. You check them in the app, correct any, and submit.
 
-"Follow company", "top choice", job-alert and marketing checkboxes are unticked automatically (unless they're required, or you turn on "Follow companies").
+Select several jobs in the list to tailor or apply to all of them at once.
 
-**Which jobs to apply to**: set companies to avoid, title words to skip or require, description phrases to avoid, and a daily application limit. Rules apply when scraping (matching jobs aren't saved) and before every auto-apply. Select jobs and press **Tailor & apply** to generate CVs for the ones that don't have one and apply to all of them in one go. The scraper also has **Easy Apply only** and **job type** filters.
+## Filling in forms
 
-**LinkedIn Easy Apply** (off by default): turn on "Automate LinkedIn Easy Apply" in the profile to have jobs that only offer Easy Apply filled in LinkedIn's dialog, step by step, with your tailored CV uploaded. LinkedIn's User Agreement prohibits bots and can restrict accounts that use them, so keep the daily limit modest and review mode on. Jobs that LinkedIn shows as already applied are recognised and marked applied. Indeed Apply stays manual.
+Answers come from, in this order:
 
-What it deliberately doesn't do:
-* **CAPTCHAs and sign-ins**: it pauses and asks you to handle them in the Chrome window, then continues. Use **Open browser to sign in** once to log in to sites like Workday or LinkedIn; the dedicated browser profile (`instance/browser_profile`) remembers it. No site passwords are stored, and it never logs in for you.
-* **Hide that it's automated**: it doesn't use tricks to evade sites' bot detection.
+1. **Saved answers** to whole questions, used word for word. "Use this answer next time" adds one from a form.
+2. **Answers by keyword**: `Python` with `3` answers "How many years of Python?". You can import `additionalQuestions.yaml` from EasyApplyJobsBot; names and contact details in it are skipped.
+3. **Your details**.
+4. **The AI**, using your CV, your details and the job description. These answers are listed first for you to check.
+
+Nothing is sent until you submit it, unless you turn on "Submit without asking me". Even then, forms with unanswered required questions wait for you. Job rules (companies, title words, description phrases, a daily limit) apply when searching and before applying.
+
+The app deliberately doesn't:
+
+* **Solve CAPTCHAs or sign in for you.** It pauses until you've done it in the Chrome window. Sign in once with "Open the browser" under Me, Automation; the browser profile in `instance/browser_profile` remembers it. Passwords aren't stored.
+* **Fill in LinkedIn Easy Apply unless you turn it on.** LinkedIn's rules forbid automated tools and it can restrict accounts that use them. Indeed Apply is always left to you.
+* **Hide that it's automated.**
 
 Notes:
 * Auto apply uses your installed Google Chrome (or Edge). If neither works, run `playwright install chromium`.
@@ -78,38 +70,46 @@ The server listens on `127.0.0.1` with debug mode off by default. Set `FLASK_RUN
 
 ## Customising the CV structure
 
-`CV_format.json` defines the JSON structure the model fills in and the PDF renders. It must be valid JSON (no `//` comments). Remove sections you don't want, or copy extra ones from `CV_format_backup.json` (Certifications, Awards, Volunteer Experience). The summary section is controlled by the "Include a summary section" checkbox rather than by editing the file.
+`CV_format.json` defines the JSON structure the model fills in and the PDF renders. It must be valid JSON (no `//` comments). Remove sections you don't want, or copy extra ones from `CV_format_backup.json` (Certifications, Awards, Volunteer Experience). The summary section is controlled by "Start tailored CVs with a summary" under Me, Automation.
 
 ## API
 
+The screens use these. JSON in and out unless noted.
+
 | Method & path | Purpose |
 | --- | --- |
-| `GET /api/models` | Model catalog, which providers have keys, supported scrape sites |
-| `POST /api/tailor-cv` | Form: `cv_file` or `cv_text`, `job_description` and/or `job_id`, `model`, `include_summary` |
-| `POST /api/render-pdf` | JSON: `cv_json` (edited CV), optional `job_id`. Re-renders the PDF |
-| `POST /api/batch-generate-cvs` | Form: `cv_file` or `cv_text`, `job_ids[]`, `model`, `include_summary` |
-| `POST /api/generate-cover-letter` | JSON: `cv_json`, `job_description`, `model` |
-| `POST /api/answer-question` | JSON: `cv_json`, `job_description`, `question` (list), `model` |
-| `GET /api/scrape-jobs` | Query: `search_term`, `location`, `site_names`, `results_wanted`, `hours_old`, `is_remote`, `easy_apply`, `job_type`, `apply_rules` |
-| `GET /api/jobs` | Query: `keyword`, `location`, `source`, `applied_status` |
-| `GET` / `DELETE /api/jobs/<id>` | Get or delete a saved job |
-| `POST /api/jobs/<id>/toggle-applied` | Toggle applied status |
-| `GET /api/download-cv/<file>` / `GET /api/download-json/<file>` | Download outputs (`?inline=1` to view in the browser) |
-| `GET` / `PUT /api/profile` | Applicant profile used by auto apply |
-| `POST /api/profile/from-cv` | JSON: `cv_json` or `job_id`. Suggests profile values from a tailored CV |
-| `POST /api/profile/answers` | JSON: `question`, `answer`. Adds or replaces a saved answer |
-| `POST /api/profile/import-answers` | Form: `file` (or `text`). Imports keyword answer rules from EasyApplyJobsBot's `additionalQuestions.yaml` |
-| `POST /api/apply` / `POST /api/apply/batch` | JSON: `job_id` or `job_ids`, `auto_submit`, `model`. Queues applications |
-| `GET /api/applications` / `GET /api/applications/<id>` | Application status, log, filled fields |
-| `POST /api/applications/<id>/action` | JSON: `action` = `continue`, `submit`, `mark_submitted`, `cancel` or `retry` |
-| `GET /api/applications/<id>/screenshot` | Latest screenshot of the form |
-| `POST /api/autoapply/browser` | Opens the automation browser so you can sign in to job sites |
+| `GET /api/workspace` | All jobs with their stage, and what setup is missing |
+| `GET /api/activity` | Background tasks, recent applications, browser state |
+| `POST /api/jobs/read` | `url` or `text`. Reads a posting without saving it |
+| `POST /api/jobs` | Saves a job: `title`, `description`, optional `company`, `location`, `url` |
+| `GET /api/jobs/<id>/details` | One job with its CVs, letter, questions and application |
+| `PATCH /api/jobs/<id>` | Changes details, `notes`, `applied` or `outcome` |
+| `POST /api/jobs/delete` | `job_ids` |
+| `GET /api/jobs/search?q=` | Ids of jobs whose text matches, descriptions included |
+| `GET` / `PUT /api/base-cv` | Your own CV. PUT is a form: `cv_file` or `cv_text` |
+| `POST /api/tasks/tailor` | `job_ids`, optional `then_apply` |
+| `POST /api/tasks/find-jobs` | `search_term`, `location`, `site_names`, `results_wanted`, `hours_old`, `job_type`, `is_remote`, `easy_apply` |
+| `POST /api/tasks/<id>/cancel` | Stops a task |
+| `PUT /api/jobs/<id>/cv` | Saves an edited `cv`, or an older `version`, as the newest |
+| `GET /api/cvs/<id>/pdf` | A CV version (`?download` to save it) |
+| `POST` / `PUT /api/jobs/<id>/cover-letter` | Writes or saves the letter. `GET .../cover-letter.pdf` downloads it |
+| `POST` / `PUT /api/jobs/<id>/questions` | Answers a `question`, or saves edited ones |
+| `GET` / `PATCH /api/profile` | Your details and settings. PATCH changes only what it's given |
+| `POST /api/apply` | `job_id`, `auto_submit`, `model` |
+| `POST /api/applications/<id>/action` | `continue`, `submit`, `show`, `mark_submitted`, `cancel` or `retry` |
+| `PUT /api/applications/<id>/answer` | Changes an answer in a form waiting for review: `field_id`, `value` |
+
+Older endpoints (`/api/tailor-cv`, `/api/batch-generate-cvs`, `/api/scrape-jobs` and similar) still work for scripts.
 
 ## Project structure
 
 ```
 app/
-  main.py           Flask app factory and routes
+  main.py           Flask app factory, setup and older endpoints
+  workspace.py      The API behind the screens
+  tasks.py          Background work with progress
+  job_reader.py     Reads a posting from a link or pasted text
+  cv_files.py       Finds or rebuilds generated PDFs
   llm.py            Model catalog, Gemini/OpenRouter routing, retries, JSON extraction
   cv_utils.py       CV file readers, prompts, template handling
   pdf_generator.py  ReportLab PDF rendering
@@ -117,7 +117,7 @@ app/
   database.py       SQLite storage for jobs and generated CVs
   autoapply/        Auto apply: profile, field extraction (extract.js), field mapping,
                     Playwright engine, background worker
-  templates/, static/
+  templates/, static/  The page: app.js (navigation, polling), today.js, jobs.js, cv-editor.js, me.js, ui.js
 instance/           Local data: jobs.db, generated_pdfs/, generated_jsons/ (git-ignored)
 tests/              pytest suite
 CV_format.json      CV structure used for tailoring

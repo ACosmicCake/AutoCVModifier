@@ -6,6 +6,7 @@ Flask
 python-jobspy
 pandas
 requests
+beautifulsoup4
 reportlab
 playwright
 pytest
