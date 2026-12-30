@@ -12,7 +12,7 @@ from flask import Flask, jsonify, render_template, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
-from . import database
+from . import companies, company_boards, database
 from .autoapply import store as autoapply_store
 from .autoapply.manager import AutoApplyManager
 from .autoapply.profile import (add_saved_answer, get_profile, job_rule_violation, merge_answer_rules,
@@ -539,64 +539,91 @@ def create_app(test_config=None):
         }
 
     def find_jobs(search, task=None, apply_rules=True):
-        """Searches the job sites page by page and saves new jobs. Raises RuntimeError if nothing could be fetched."""
-        options = {k: v for k, v in search.items() if k != 'results_wanted'}
+        """Searches company careers pages and job sites, and saves new jobs. Raises RuntimeError if nothing could be fetched."""
         profile = get_profile() if apply_rules else None
-        new_jobs_found = []
-        processed_urls = set()
-        batch_fetch_size = 15  # How many to request per site per JobSpy call
-        max_iterations = 10    # Max number of scraping batches
-        scanned = 0
-        skipped_by_rules = 0
+        result = {"jobs": [], "scanned": 0, "skipped_by_rules": 0}
+        seen = set()
 
-        for iteration in range(max_iterations):
+        def save_new(found):
+            """Saves one job in JobSpy's format. Returns True if it was new."""
+            result["scanned"] += 1
+            job_url = found.get('job_url') or found.get('job_url_direct')
+            if not job_url or not found.get('site') or job_url in seen:
+                return False
+            seen.add(job_url)
+            if job_url_exists(job_url):
+                return False
+            job = {'title': found.get('title'), 'company': found.get('company'), 'location': found.get('location'),
+                   'description': found.get('description'), 'url': job_url, 'source': found['site'], 'raw_job_data': found}
+            if profile and job_rule_violation(job, profile):
+                result["skipped_by_rules"] += 1
+                return False
+            new_id = save_job(job)
+            if new_id is None:
+                return False
+            result["jobs"].append({"id": new_id, **{k: job[k] for k in ('title', 'company', 'location', 'url', 'source')}})
+            if task:
+                task.message = f"{len(result['jobs'])} new so far, {result['scanned']} checked"
+            return True
+
+        sites = [site for site in search['site_names'] if site != company_boards.SITE]
+        problem = None
+        if company_boards.SITE in search['site_names']:
+            if task:
+                task.message = "Checking company careers pages"
+            find_on_company_sites(search, task, save_new)
+        if sites and not (task and task.cancelled):
+            problem = find_on_job_sites({**search, 'site_names': sites}, task, save_new)
+        if problem and not result["jobs"]:
+            raise RuntimeError(problem)
+        return result
+
+    def find_on_company_sites(search, task, save_new):
+        followed = companies.followed()
+        added = 0
+        for job in company_boards.search_companies(followed, search, companies.record_check):
+            if added >= search['results_wanted'] or (task and task.cancelled):
+                break
+            same = database.find_same_job(job['title'], job['company'], job['location'])
+            if same:
+                database.set_direct_link(same['id'], job['url'])
+                continue
+            if job_url_exists(job['url']):
+                continue
+            try:
+                job = company_boards.add_details(job)
+            except company_boards.BoardError as e:
+                logger.info("Skipping %s: %s", job['url'], e)
+                continue
+            if not company_boards.location_matches(search['location'], job['location'], bool(job.get('remote'))):
+                continue  # only the job itself said where it is
+            added += save_new({'site': company_boards.SOURCE, 'job_url': job['url'], 'job_url_direct': job['url'], 'title': job['title'],
+                               'company': job['company'], 'location': job['location'], 'description': job['description'],
+                               'date_posted': job['posted'].date() if job.get('posted') else None})
+
+    def find_on_job_sites(search, task, save_new):
+        """Pages through the job sites. Returns a message if they couldn't be searched at all."""
+        options = {k: v for k, v in search.items() if k != 'results_wanted'}
+        batch_fetch_size = 15  # How many to request per site per JobSpy call
+        added = 0
+        for iteration in range(10):
             if task and task.cancelled:
                 break
             # The offset pages forward instead of re-fetching the same results
             batch = scrape_online_jobs(results_wanted=batch_fetch_size, offset=iteration * batch_fetch_size, **options)
             if batch is None:
                 if iteration == 0:
-                    raise RuntimeError("Failed to scrape jobs: the site may be blocking requests. Try fewer sites, or again later.")
+                    return "Failed to scrape jobs: the site may be blocking requests. Try fewer sites, or again later."
                 logger.warning("Scraper error after %d iterations. Returning what was found so far.", iteration)
                 break
-
-            for job_data in batch:
-                scanned += 1
-                job_url = job_data.get('job_url') or job_data.get('job_url_direct')
-                if not job_url or job_url in processed_urls:
-                    continue
-                processed_urls.add(job_url)
-                if job_url_exists(job_url):
-                    continue
-
-                db_job_data = {
-                    'title': job_data.get('title'),
-                    'company': job_data.get('company'),
-                    'location': job_data.get('location'),
-                    'description': job_data.get('description'),
-                    'url': job_url,
-                    'source': job_data.get('site'),
-                    'raw_job_data': job_data,
-                }
-                if not db_job_data['source']:
-                    continue
-                if profile and job_rule_violation(db_job_data, profile):
-                    skipped_by_rules += 1
-                    continue
-                new_id = save_job(db_job_data)
-                if new_id is not None:
-                    new_jobs_found.append({"id": new_id, "title": db_job_data['title'], "company": db_job_data['company'],
-                                           "location": db_job_data['location'], "url": job_url, "source": db_job_data['source']})
-                if len(new_jobs_found) >= search['results_wanted']:
+            for found in batch:
+                added += save_new(found)
+                if added >= search['results_wanted']:
                     break
-
-            if task:
-                task.message = f"{len(new_jobs_found)} new so far, {scanned} checked"
             # A short batch means the sites have no more results for this query
-            if len(new_jobs_found) >= search['results_wanted'] or len(batch) < batch_fetch_size:
+            if added >= search['results_wanted'] or len(batch) < batch_fetch_size:
                 break
-
-        return {"jobs": new_jobs_found, "scanned": scanned, "skipped_by_rules": skipped_by_rules}
+        return None
 
     @app.route('/api/scrape-jobs', methods=['GET'])
     def scrape_jobs_endpoint():
@@ -844,6 +871,7 @@ def create_app(test_config=None):
         "queue_application": queue_application,
         "search_params": search_params,
         "find_jobs": find_jobs,
+        "companies": companies,
         # Looked up when called, so tests can replace them on this module
         "generate_cover_letter": lambda *args: generate_cover_letter(*args),
         "answer_question": lambda *args: answer_question(*args),

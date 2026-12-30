@@ -22,7 +22,7 @@ def json_serial(obj):
 
 def get_db_connection():
     """Establishes a connection to the SQLite database."""
-    conn = sqlite3.connect(DATABASE_NAME, timeout=10)
+    conn = sqlite3.connect(DATABASE_NAME, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
@@ -33,6 +33,8 @@ def init_db():
     os.makedirs(os.path.dirname(os.path.abspath(DATABASE_NAME)), exist_ok=True)
     conn = get_db_connection()
     try:
+        # Lets screens read while background work writes, and keeps each write short. Remembered by the file.
+        conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute('''
             CREATE TABLE IF NOT EXISTS jobs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,6 +108,20 @@ def init_db():
             )
         ''')
 
+        # Companies whose own careers pages are searched. status: following | suggested | ignored
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS companies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                token TEXT NOT NULL COLLATE NOCASE,
+                status TEXT NOT NULL,
+                open_jobs INTEGER,
+                last_checked_at TIMESTAMP,
+                last_error TEXT,
+                UNIQUE (provider, token)
+            )
+        ''')
         conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
         # Simple migrations: add columns that older databases don't have yet.
@@ -415,6 +431,77 @@ def get_cv_by_filename(cv_filename: str) -> dict | None:
     try:
         row = conn.execute("SELECT * FROM generated_cvs WHERE cv_filename = ? ORDER BY id DESC LIMIT 1", (cv_filename,)).fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def list_companies() -> list[dict]:
+    conn = get_db_connection()
+    try:
+        return [dict(row) for row in conn.execute("SELECT * FROM companies ORDER BY name COLLATE NOCASE")]
+    finally:
+        conn.close()
+
+
+def save_company(name: str, provider: str, token: str, status: str, open_jobs: int | None = None) -> dict:
+    """Adds a company. One that's already there keeps its name; following it always wins over a suggestion."""
+    conn = get_db_connection()
+    try:
+        conn.execute("""INSERT INTO companies (name, provider, token, status, open_jobs) VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(provider, token) DO UPDATE SET open_jobs = excluded.open_jobs,
+                        status = CASE WHEN excluded.status = 'following' THEN 'following' ELSE status END""",
+                     (name, provider, token, status, open_jobs))
+        conn.commit()
+        return dict(conn.execute("SELECT * FROM companies WHERE provider = ? AND token = ?", (provider, token)).fetchone())
+    finally:
+        conn.close()
+
+
+def update_company(company_id: int, **fields):
+    conn = get_db_connection()
+    try:
+        conn.execute(f"UPDATE companies SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), company_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def job_companies() -> list[tuple]:
+    conn = get_db_connection()
+    try:
+        return [tuple(row) for row in conn.execute("SELECT company, raw_job_data FROM jobs ORDER BY id DESC")]
+    finally:
+        conn.close()
+
+
+def find_same_job(title: str, company: str, location: str) -> dict | None:
+    """A saved job with this title and company in the same place, whichever site it came from."""
+    conn = get_db_connection()
+    try:
+        place = (location or "").split(",")[0].split(";")[0].strip().lower()
+        for row in conn.execute("SELECT id, url, location, raw_job_data FROM jobs WHERE lower(trim(title)) = lower(trim(?)) "
+                                "AND lower(trim(company)) = lower(trim(?))", (title, company)):
+            other = (row["location"] or "").split(",")[0].split(";")[0].strip().lower()
+            if not place or not other or place == other:
+                return dict(row)
+        return None
+    finally:
+        conn.close()
+
+
+def set_direct_link(job_id: int, url: str):
+    """Points an existing job at the employer's own posting, if it only had a job site's."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT raw_job_data FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        try:
+            raw = json.loads(row["raw_job_data"] or "{}")
+        except json.JSONDecodeError:
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+        if not raw.get("job_url_direct"):
+            conn.execute("UPDATE jobs SET raw_job_data = ? WHERE id = ?", (json.dumps({**raw, "job_url_direct": url}), job_id))
+            conn.commit()
     finally:
         conn.close()
 

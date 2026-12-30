@@ -18,6 +18,12 @@ A job moves through these stages: **Saved**, **CV ready**, **To review**, **Appl
 
 Select several jobs in the list to tailor or apply to all of them at once.
 
+## Company websites
+
+Under Me, Companies, follow employers by name or by a link to their careers page. "Company websites" then appears as a place to search, for you and for autopilot. The app reads the openings published by Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable and Recruitee, which run the careers pages of many employers. "Look through my job list" suggests companies from jobs you've already saved. A job already found on a job site isn't added twice; it gets the employer's own link to apply through.
+
+Careers pages built on other systems can't be searched. Use "Paste a job" for those.
+
 ## Autopilot
 
 Under Me, Autopilot, save one or more searches and turn it on. On your schedule it searches for new jobs, scores each one against your CV, tailors a CV for the good matches, and starts their applications. The rest stay in your list with their score.
@@ -106,6 +112,8 @@ The screens use these. JSON in and out unless noted.
 | `GET` / `PUT /api/base-cv` | Your own CV. PUT is a form: `cv_file` or `cv_text` |
 | `POST /api/tasks/tailor` | `job_ids`, optional `then_apply` |
 | `POST /api/tasks/find-jobs` | `search_term`, `location`, `site_names`, `results_wanted`, `hours_old`, `job_type`, `is_remote`, `easy_apply` |
+| `GET` / `POST` / `PATCH /api/companies` | Followed and suggested companies. POST `text` (name or link), PATCH `ids`, `status` |
+| `POST /api/tasks/discover-companies` | Suggests companies from saved jobs |
 | `GET` / `PATCH /api/autopilot` | Autopilot status and settings: `enabled`, `searches`, `every_hours`, `min_fit`, `per_run` |
 | `POST /api/autopilot/run` | Starts a run now |
 | `POST /api/tasks/<id>/cancel` | Stops a task |
@@ -126,6 +134,8 @@ Older endpoints (`/api/tailor-cv`, `/api/batch-generate-cvs`, `/api/scrape-jobs`
 app/
   main.py           Flask app factory, setup and older endpoints
   workspace.py      The API behind the screens
+  companies.py      Companies you follow, and finding them
+  company_boards.py Reads openings from careers pages
   autopilot.py      Scheduled search, scoring and applying
   tasks.py          Background work with progress
   posting_check.py  Finds odd requests planted in postings

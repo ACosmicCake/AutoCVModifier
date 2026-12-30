@@ -66,6 +66,7 @@ export function renderToday() {
     const ready = byStage('cv_ready').length;
     const saved = byStage('saved').length;
     const interviews = byStage('interview').length;
+    if (!state.following && state.jobs.length) next.push(row({ title: 'Search companies directly', detail: 'Follow employers you like, and the app checks their own careers pages.', action: 'Choose', href: '#/me/companies' }));
     if (interviews) next.push(row({ title: plural(interviews, 'interview'), detail: 'Open one to see the CV and letter you sent.', action: 'Show', href: '#/jobs?stage=interview' }));
     if (ready) next.push(row({ title: `${plural(ready, 'job')} with a CV, not applied yet`, action: 'Show', href: '#/jobs?stage=cv_ready' }));
     if (saved) next.push(row({ title: `${plural(saved, 'saved job')} without a CV`, action: 'Show', href: '#/jobs?stage=saved' }));

@@ -1,8 +1,8 @@
 // Me: your CV, the details forms ask for, saved answers, job rules and automation. Everything saves as you go.
 import { $, $$, actions, api, busy, confirmDialog, date, dialog, fail, html, plural, toast, when } from './ui.js';
-import { NEW_SEARCH, poll, readSearch, refresh, route, saveProfile, searchForm, state } from './app.js';
+import { newSearch, poll, readSearch, refresh, route, saveProfile, searchForm, state } from './app.js';
 
-const SECTIONS = { cv: 'Your CV', details: 'Details for forms', answers: 'Saved answers', rules: 'Job rules', autopilot: 'Autopilot', automation: 'Automation' };
+const SECTIONS = { cv: 'Your CV', details: 'Details for forms', answers: 'Saved answers', rules: 'Job rules', companies: 'Companies', autopilot: 'Autopilot', automation: 'Automation' };
 const DECLINE = "I don't wish to answer";
 
 const input = (name, label, { type = 'text', placeholder = '', hint } = {}) => html`<label class="field">${label}
@@ -58,6 +58,10 @@ const views = {
             input('required_title_keywords', 'Only titles containing', { placeholder: 'analyst, researcher' }), input('blocked_description_keywords', 'Skip descriptions mentioning', { placeholder: 'security clearance' }),
             input('daily_application_limit', 'Most applications in one day', { type: 'number', hint: '0 means no limit' }))}`,
 
+    companies: () => html`<p class="muted">The app reads these companies' own careers pages. Tick "Company websites" when you find jobs or set up autopilot, and it checks all of them.</p>
+        <div class="ask"><input id="company" aria-label="Company name or careers link" placeholder="Company name, or a link to its careers page"><button type="button" class="btn primary" data-act="add-company">Follow</button></div>
+        <div id="companies"><p class="muted">Loading…</p></div>`,
+
     autopilot: () => {
         const a = state.activity.autopilot;
         const limit = Number(state.profile.daily_application_limit);
@@ -66,7 +70,7 @@ const views = {
                 ${a.enabled && !a.running && html`<button type="button" class="btn" data-act="run-autopilot">Run now</button>`}
                 <button type="button" class="btn ${!a.enabled && 'primary'}" data-act="switch-autopilot">${a.enabled ? 'Turn off' : 'Turn on'}</button></div>
             ${group('What to look for', html`<ul class="rows searches">${a.searches.map((s, i) => html`<li class="row"><div class="grow"><strong>${s.search_term}</strong>
-                <span class="muted">${[s.location || 'Anywhere', s.is_remote && 'remote', s.site_names.map((n) => n.replace('_', ' ')).join(', '), `up to ${s.results_wanted} new jobs`].filter(Boolean).join(' · ')}</span></div>
+                <span class="muted">${[s.location || 'Anywhere', s.is_remote && 'remote', s.site_names.map((n) => (n === 'company' ? 'company websites' : n.replace('_', ' '))).join(', '), `up to ${s.results_wanted} new jobs`].filter(Boolean).join(' · ')}</span></div>
                 <button type="button" class="btn small" data-act="edit-search" data-i="${i}">Edit</button><button type="button" class="btn small" data-act="remove-search" data-i="${i}">Remove</button></li>`)}</ul>
                 <button type="button" class="btn" data-act="edit-search">Add a search</button>`)}
             ${group('How often, and how picky', html`<div class="grid2">
@@ -103,6 +107,7 @@ export function renderMe(name, stay = false) {
     form.onchange = (event) => onChange(event.target);
     if (section === 'cv') setUpCv();
     if (section === 'automation') setUpModels();
+    if (section === 'companies') setUpCompanies();
     $('#import-answers')?.addEventListener('change', importAnswers);
 }
 
@@ -130,6 +135,50 @@ function onChange(el) {
     });
 }
 
+// --- Companies ----------------------------------------------------------------------------------------
+let companies = [];
+// Very large boards are only counted up to a point.
+const openings = (c) => ((c.provider === 'workday' && c.open_jobs >= 60) || (c.provider === 'smartrecruiters' && c.open_jobs >= 100) ? `${c.open_jobs} or more openings` : plural(c.open_jobs, 'opening'));
+const companyRow = (c, buttons) => html`<li class="row"><div class="grow"><strong>${c.name}</strong>
+    <span class="muted">${c.last_error || (c.open_jobs === null ? 'Not checked yet' : openings(c))} · <a href="${c.url}" target="_blank" rel="noopener">${c.system} page</a></span></div>${buttons}</li>`;
+const setStatus = (c, status, text) => html`<button type="button" class="btn small" data-act="set-company" data-id="${c.id}" data-status="${status}">${text}</button>`;
+
+function drawCompanies() {
+    const box = $('#companies');
+    if (!box) return;
+    const following = companies.filter((c) => c.status === 'following');
+    const suggested = companies.filter((c) => c.status === 'suggested');
+    const looking = state.activity.tasks.find((t) => t.kind === 'companies' && t.status === 'running');
+    box.innerHTML = html`${following.length > 0 && group(`Following ${following.length}`, html`<ul class="rows">${following.map((c) => companyRow(c, setStatus(c, 'ignored', 'Unfollow')))}</ul>`)}
+        ${suggested.length > 0 && group('From your job list', html`<div class="bar"><button type="button" class="btn" data-act="follow-all">Follow all ${suggested.length}</button></div>
+            <ul class="rows">${suggested.map((c) => companyRow(c, html`${setStatus(c, 'following', 'Follow')}${setStatus(c, 'ignored', 'Hide')}`))}</ul>`, 'Some were found by name only. Open the page if you want to check it is the right company.')}
+        ${group('Find more', looking ? html`<p><span class="badge busy"><span class="spin"></span>${looking.message || 'Starting'}</span></p>`
+            : html`<button type="button" class="btn" data-act="discover-companies">Look through my job list</button>`, 'Checks which companies in your saved jobs have a careers page the app can read.')}`;
+}
+async function setUpCompanies() {
+    if (!$('#company')) return; // moved to another screen meanwhile
+    $('#company').onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); $('[data-act=add-company]').click(); } };
+    try { companies = (await api('/api/companies')).companies; drawCompanies(); } catch (error) { fail(error); }
+}
+actions['add-company'] = (el) => {
+    const text = $('#company').value.trim();
+    if (!text) { $('#company').focus(); return undefined; }
+    return busy(el, 'Looking', async () => {
+        const { company } = await api('/api/companies', { method: 'POST', json: { text } });
+        toast(`Following ${company.name}: ${openings(company)}`, { type: 'success' });
+        if ($('#company')) { $('#company').value = ''; await setUpCompanies(); }
+        await refresh();
+    });
+};
+const setCompanies = async (ids, status) => {
+    companies = (await api('/api/companies', { method: 'PATCH', json: { ids, status } })).companies;
+    drawCompanies();
+    await refresh();
+};
+actions['set-company'] = (el) => setCompanies([Number(el.dataset.id)], el.dataset.status);
+actions['follow-all'] = () => setCompanies(companies.filter((c) => c.status === 'suggested').map((c) => c.id), 'following');
+actions['discover-companies'] = async () => { await api('/api/tasks/discover-companies', { method: 'POST' }); await poll(); drawCompanies(); };
+
 // --- Autopilot ------------------------------------------------------------------------------------
 async function saveAutopilot(changes) {
     const { autopilot } = await api('/api/autopilot', { method: 'PATCH', json: changes });
@@ -143,7 +192,7 @@ actions['edit-search'] = (el) => {
     const old = searches[i];
     return dialog({
         title: old ? 'Edit search' : 'Add a search', ok: 'Save',
-        body: searchForm(old ? { ...old, hours_old: String(old.hours_old || ''), job_type: old.job_type || '' } : { ...NEW_SEARCH, hours_old: '72' }),
+        body: searchForm(old ? { ...old, hours_old: String(old.hours_old || ''), job_type: old.job_type || '' } : { ...newSearch(), hours_old: '72' }),
         async onSubmit(data) {
             searches[i] = readSearch(data);
             if (!searches[i].search_term.trim()) throw new Error('What kind of job should it look for?');
@@ -161,8 +210,9 @@ actions['switch-autopilot'] = async (el) => {
     }
     await busy(el, 'Saving', () => saveAutopilot({ enabled: !a.enabled }));
 };
-/** Called when autopilot's state changes in the background. */
-export function updateAutopilot() {
+/** Called when something changes in the background. */
+export function updateMe() {
+    if (route().rest[0] === 'companies') { setUpCompanies(); return; }
     const editing = $('#me-form')?.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName);
     if (route().rest[0] === 'autopilot' && !editing) renderMe('autopilot', true);
 }
