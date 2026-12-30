@@ -16,7 +16,9 @@ from . import database
 from .autoapply import store as autoapply_store
 from .autoapply.manager import AutoApplyManager
 from .autoapply.profile import (add_saved_answer, get_profile, job_rule_violation, merge_answer_rules,
-                                parse_bot_answers, profile_completeness, profile_from_cv, save_profile)
+                                parse_bot_answers, profile_completeness, profile_from_cv, profile_from_text,
+                                save_profile)
+from .cv_files import ensure_cv_pdf
 from .cv_utils import (
     answer_question,
     generate_cover_letter,
@@ -38,6 +40,7 @@ from .database import (
 from .job_scraper import SUPPORTED_JOBSPY_SITES, scrape_online_jobs
 from .llm import DEFAULT_MODEL, LLMConfigError, LLMError, available_models, provider_status, resolve_model
 from .pdf_generator import generate_cv_pdf_from_json_string  # Returns True/False
+from .workspace import register as register_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +220,20 @@ def create_app(test_config=None):
             save_generated_cv(job_id, outputs["pdf_filename"], tailored_cv_json_str)
         except sqlite3.Error as e:
             logger.error("Could not link generated CV to job %s: %s", job_id, e)
+
+    def cv_title(job):
+        """Names a job's files, so CVs for different jobs can be told apart."""
+        return " ".join(part for part in (job.get('title'), job.get('company')) if part)
+
+    def tailor_for_job(job, cv_text, template, model, include_summary):
+        """Tailors, renders and saves a CV for a saved job. Raises LLMError or RuntimeError."""
+        tailored = process_cv_and_jd(cv_text, job['description'], template, model, include_summary)
+        if not tailored:
+            raise RuntimeError("The model didn't return a usable CV. Try again, or pick another model.")
+        outputs = save_outputs(tailored, cv_title(job))
+        if not outputs["pdf_ok"]:
+            raise RuntimeError("The CV was written, but couldn't be turned into a PDF.")
+        save_generated_cv(job['id'], outputs["pdf_filename"], tailored)
 
     def parse_job_id(value):
         try:
@@ -420,6 +437,8 @@ def create_app(test_config=None):
         if secure_filename(filename) != filename:
             logger.warning("Attempt to download non-secured filename: %s", filename)
             return error("Invalid filename", 400)
+        if folder == app.config['GENERATED_PDFS_FOLDER']:
+            ensure_cv_pdf(filename, folder)  # rebuilds a PDF that has gone missing
         if not os.path.isfile(os.path.join(folder, filename)):
             return error("File not found", 404)
         inline = request.args.get('inline') in ('1', 'true')
@@ -480,23 +499,36 @@ def create_app(test_config=None):
         return jsonify({"answers": answers, "answer": [a["answer"] for a in answers]})
 
     # --- Jobs ---
-    @app.route('/api/scrape-jobs', methods=['GET'])
-    def scrape_jobs_endpoint():
-        site_names_list = [name.strip() for name in request.args.get('site_names', 'linkedin,indeed').split(',') if name.strip()]
-        search_term = request.args.get('search_term', 'software engineer').strip() or 'software engineer'
-        location = request.args.get('location', 'USA').strip()
-        country_indeed = request.args.get('country_indeed', 'USA').strip() or 'USA'
-        hours_old = request.args.get('hours_old', type=int)
-        is_remote = request.args.get('is_remote') in ('1', 'true', 'on')
-        easy_apply = request.args.get('easy_apply') in ('1', 'true', 'on')
-        job_type = request.args.get('job_type') if request.args.get('job_type') in ('fulltime', 'parttime', 'contract', 'internship') else None
-        results_wanted = max(1, min(request.args.get('results_wanted', 5, type=int) or 5, 100))
-        apply_rules = request.args.get('apply_rules', 'true') in ('1', 'true', 'on')
+    def search_params(values):
+        """Cleans up search options from a query string or JSON body."""
+        def flag(name):
+            return str(values.get(name) or '').lower() in ('1', 'true', 'on')
+
+        def number(name, default):
+            try:
+                return int(values.get(name) or default)
+            except (TypeError, ValueError):
+                return default
+
+        sites = values.get('site_names') or ''
+        sites = sites.split(',') if isinstance(sites, str) else sites
+        job_type = values.get('job_type')
+        return {
+            'site_names': [str(name).strip() for name in sites if str(name).strip()],
+            'search_term': str(values.get('search_term') or '').strip() or 'software engineer',
+            'location': str(values.get('location') or '').strip(),
+            'country_indeed': str(values.get('country_indeed') or '').strip() or 'USA',
+            'hours_old': number('hours_old', 0) or None,
+            'is_remote': flag('is_remote'),
+            'easy_apply': flag('easy_apply'),
+            'job_type': job_type if job_type in ('fulltime', 'parttime', 'contract', 'internship') else None,
+            'results_wanted': max(1, min(number('results_wanted', 5), 100)),
+        }
+
+    def find_jobs(search, task=None, apply_rules=True):
+        """Searches the job sites page by page and saves new jobs. Raises RuntimeError if nothing could be fetched."""
+        options = {k: v for k, v in search.items() if k != 'results_wanted'}
         profile = get_profile() if apply_rules else None
-
-        if not site_names_list:
-            return error("No site names provided for scraping.", 400)
-
         new_jobs_found = []
         processed_urls = set()
         batch_fetch_size = 15  # How many to request per site per JobSpy call
@@ -505,24 +537,14 @@ def create_app(test_config=None):
         skipped_by_rules = 0
 
         for iteration in range(max_iterations):
-            batch = scrape_online_jobs(
-                site_names=site_names_list,
-                search_term=search_term,
-                location=location,
-                results_wanted=batch_fetch_size,
-                country_indeed=country_indeed,
-                offset=iteration * batch_fetch_size,  # page forward instead of re-fetching the same results
-                hours_old=hours_old,
-                is_remote=is_remote,
-                job_type=job_type,
-                easy_apply=easy_apply,
-            )
+            if task and task.cancelled:
+                break
+            # The offset pages forward instead of re-fetching the same results
+            batch = scrape_online_jobs(results_wanted=batch_fetch_size, offset=iteration * batch_fetch_size, **options)
             if batch is None:
                 if iteration == 0:
-                    return error("Failed to scrape jobs: scraper error on first attempt (the site may be blocking requests; try fewer sites).", 500)
+                    raise RuntimeError("Failed to scrape jobs: the site may be blocking requests. Try fewer sites, or again later.")
                 logger.warning("Scraper error after %d iterations. Returning what was found so far.", iteration)
-                break
-            if not batch:
                 break
 
             for job_data in batch:
@@ -552,15 +574,26 @@ def create_app(test_config=None):
                 if new_id is not None:
                     new_jobs_found.append({"id": new_id, "title": db_job_data['title'], "company": db_job_data['company'],
                                            "location": db_job_data['location'], "url": job_url, "source": db_job_data['source']})
-                if len(new_jobs_found) >= results_wanted:
+                if len(new_jobs_found) >= search['results_wanted']:
                     break
 
-            if len(new_jobs_found) >= results_wanted:
-                break
-            if len(batch) < batch_fetch_size:  # the sites have no more results for this query
+            if task:
+                task.message = f"{len(new_jobs_found)} new so far, {scanned} checked"
+            # A short batch means the sites have no more results for this query
+            if len(new_jobs_found) >= search['results_wanted'] or len(batch) < batch_fetch_size:
                 break
 
-        return jsonify({"jobs": new_jobs_found, "scanned": scanned, "skipped_by_rules": skipped_by_rules})
+        return {"jobs": new_jobs_found, "scanned": scanned, "skipped_by_rules": skipped_by_rules}
+
+    @app.route('/api/scrape-jobs', methods=['GET'])
+    def scrape_jobs_endpoint():
+        search = search_params({'site_names': 'linkedin,indeed', 'location': 'USA', **request.args.to_dict()})
+        if not search['site_names']:
+            return error("No site names provided for scraping.", 400)
+        try:
+            return jsonify(find_jobs(search, apply_rules=request.args.get('apply_rules', 'true') in ('1', 'true', 'on')))
+        except RuntimeError as e:
+            return error(str(e), 500)
 
     @app.route('/api/jobs', methods=['GET'])
     def api_get_jobs():
@@ -627,6 +660,9 @@ def create_app(test_config=None):
     def api_profile_from_cv():
         data = request.get_json(silent=True) or {}
         cv_json = data.get('cv_json')
+        base = database.get_base_cv() if data.get('base_cv') else None
+        if base:
+            return jsonify({"suggestions": profile_from_text(base['content'])})
         if not cv_json and data.get('job_id'):
             cv_record = database.get_generated_cv_by_job_id(parse_job_id(data['job_id']) or -1)
             cv_json = json.loads(cv_record['tailored_cv_json']) if cv_record else None
@@ -675,7 +711,7 @@ def create_app(test_config=None):
             return None, ("This job already has an application in progress.", 409)
         url = database.get_job_apply_url(job_id)
         if not url:
-            return None, ("This job has no application URL.", 400)
+            return None, ("This job has no application link. Add one under Edit details.", 400)
         app_id = autoapply_store.create_application(job_id, url, cv_record['cv_filename'], auto_submit, model)
         autoapply.enqueue(app_id)
         return autoapply_store.get_application(app_id), None
@@ -740,13 +776,16 @@ def create_app(test_config=None):
     @app.route('/api/applications/<int:app_id>/action', methods=['POST'])
     def api_application_action(app_id):
         action = (request.get_json(silent=True) or {}).get('action')
-        if action not in ('continue', 'submit', 'mark_submitted', 'cancel', 'retry'):
+        if action not in ('continue', 'submit', 'mark_submitted', 'cancel', 'retry', 'show'):
             return error("Unknown action", 400)
         application = autoapply_store.get_application(app_id)
         if application is None:
             return error("Application not found", 404)
         if action == 'retry':
-            if application['status'] not in autoapply_store.FINAL_STATUSES or application['status'] == 'submitted':
+            # A form waiting for review can be filled again only if its browser tab is gone.
+            if application['status'] == 'ready_for_review' and not autoapply.tab_open(app_id):
+                autoapply.send_command(app_id, 'cancel')
+            elif application['status'] not in autoapply_store.FINAL_STATUSES or application['status'] == 'submitted':
                 return error("Only failed or cancelled applications can be retried.", 400)
             if not application.get('job_id'):
                 return error("This application isn't linked to a job.", 400)
@@ -761,7 +800,9 @@ def create_app(test_config=None):
                     database.set_applied(application['job_id'], True)
                 return jsonify({"application": autoapply_store.get_application(app_id)})
             return error(f"This application is already {application['status']}.", 409)
-        autoapply.send_command(app_id, action)
+        problem = autoapply.send_command(app_id, action)
+        if problem:
+            return error(problem, 409)
         return jsonify({"application": autoapply_store.get_application(app_id), "queued_action": action})
 
     @app.route('/api/applications/<int:app_id>/screenshot', methods=['GET'])
@@ -775,5 +816,21 @@ def create_app(test_config=None):
     def api_open_browser():
         autoapply.open_browser()
         return jsonify({"message": "Opening the auto-apply browser. Sign in to any job sites you use there."}), 202
+
+    register_workspace(app, autoapply, {
+        "TemplateError": TemplateError,
+        "read_cv_input": read_cv_input,
+        "read_template": read_template,
+        "save_outputs": save_outputs,
+        "cv_title": cv_title,
+        "tailor_for_job": tailor_for_job,
+        "check_apply_prerequisites": check_apply_prerequisites,
+        "queue_application": queue_application,
+        "search_params": search_params,
+        "find_jobs": find_jobs,
+        # Looked up when called, so tests can replace them on this module
+        "generate_cover_letter": lambda *args: generate_cover_letter(*args),
+        "answer_question": lambda *args: answer_question(*args),
+    })
 
     return app

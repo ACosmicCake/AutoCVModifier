@@ -573,4 +573,4 @@ def _display(value):
     if isinstance(value, bool):
         return "Yes" if value else "No"
     text = str(value)
-    return text if len(text) <= 400 else text[:400] + "..."
+    return text if len(text) <= 5000 else text[:5000] + "..."

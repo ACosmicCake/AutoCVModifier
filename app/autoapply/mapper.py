@@ -6,7 +6,7 @@ import logging
 import re
 
 from ..llm import call_llm, extract_json
-from .profile import DECLINE
+from .profile import DECLINE, SETTING_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +207,7 @@ def _describe_field(field: dict) -> dict:
 
 
 def build_mapping_prompt(fields: list[dict], profile: dict, cv_json: dict, job: dict) -> str:
-    profile_view = {k: v for k, v in profile.items() if k not in ("generate_cover_letter",)}
+    profile_view = {k: v for k, v in profile.items() if k not in SETTING_FIELDS}
     return f"""
 You are filling in a job application form on behalf of the candidate. Decide the value for each form field below.
 
