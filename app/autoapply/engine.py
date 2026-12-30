@@ -541,6 +541,9 @@ class Engine:
             return "review", f"Form filled. Review it in the browser and press '{submit_button['text']}' yourself.{note}"
         if missing:
             return "review", "Auto-submit skipped because these required fields need your input: " + ", ".join(missing[:5])
+        unsure = [f["label"] for f in ctx.filled if f["status"] == "filled" and f.get("confidence") == "low"]
+        if unsure:
+            return "review", "Not sent yet, because the AI wasn't sure about: " + ", ".join(unsure[:5])
         return self.submit(page, snap, submit_button)
 
     def submit(self, page, snap, submit_button):

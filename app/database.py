@@ -106,12 +106,18 @@ def init_db():
             )
         ''')
 
+        conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
         # Simple migrations: add columns that older databases don't have yet.
         _add_missing_columns(conn, "jobs", {
             "applied": "INTEGER NOT NULL DEFAULT 0",
             "applied_at": "TIMESTAMP",
             "outcome": "TEXT",
             "notes": "TEXT",
+            "fit_score": "INTEGER",
+            "fit_reason": "TEXT",
+            "posting_notes": "TEXT",  # odd requests found in the description, as JSON; NULL = not checked yet
+            "autopilot": "TEXT",  # pending | done | skipped | failed
         })
         _add_missing_columns(conn, "generated_cvs", {"created_at": "TIMESTAMP"})
         conn.commit()
@@ -242,7 +248,8 @@ def get_job(job_id: int) -> dict | None:
     conn = get_db_connection()
     try:
         row = conn.execute('''
-            SELECT id, title, company, location, description, url, source, date_scraped, applied, applied_at, outcome, notes
+            SELECT id, title, company, location, description, url, source, date_scraped, applied, applied_at, outcome, notes,
+                   fit_score, fit_reason, autopilot, posting_notes
             FROM jobs WHERE id = ?
         ''', (job_id,)).fetchone()
         return dict(row) if row else None
@@ -348,7 +355,7 @@ def list_job_summaries() -> list[dict]:
     conn = get_db_connection()
     try:
         return [dict(row) for row in conn.execute("""
-            SELECT j.id, j.title, j.company, j.location, j.source, j.date_scraped, j.applied, j.applied_at, j.outcome,
+            SELECT j.id, j.title, j.company, j.location, j.source, j.date_scraped, j.applied, j.applied_at, j.outcome, j.fit_score,
                    EXISTS (SELECT 1 FROM generated_cvs g WHERE g.job_id = j.id) AS has_cv
             FROM jobs j ORDER BY j.date_scraped DESC, j.id DESC
         """)]
@@ -370,9 +377,11 @@ def search_job_ids(text: str) -> list[int]:
 
 def update_job(job_id: int, fields: dict) -> bool:
     """Updates a job's editable columns. Raises sqlite3.IntegrityError if the URL belongs to another job."""
-    allowed = {k: v for k, v in fields.items() if k in ("title", "company", "location", "description", "url", "notes", "outcome")}
+    allowed = {k: v for k, v in fields.items() if k in ("title", "company", "location", "description", "url", "notes", "outcome", "posting_notes")}
     if not allowed:
         return True
+    if "description" in allowed and "posting_notes" not in allowed:
+        allowed["posting_notes"] = None  # a changed description has to be checked again
     conn = get_db_connection()
     try:
         cursor = conn.execute(f"UPDATE jobs SET {', '.join(f'{k} = ?' for k in allowed)} WHERE id = ?", (*allowed.values(), job_id))
@@ -406,6 +415,62 @@ def get_cv_by_filename(cv_filename: str) -> dict | None:
     try:
         row = conn.execute("SELECT * FROM generated_cvs WHERE cv_filename = ? ORDER BY id DESC LIMIT 1", (cv_filename,)).fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_setting(key: str, default):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else default
+    finally:
+        conn.close()
+
+
+def save_setting(key: str, value):
+    conn = get_db_connection()
+    try:
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (key, json.dumps(value)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_fit(job_id: int, score: int | None, reason: str):
+    conn = get_db_connection()
+    try:
+        conn.execute("UPDATE jobs SET fit_score = ?, fit_reason = ? WHERE id = ?", (score, reason, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_autopilot(job_id: int, status: str):
+    conn = get_db_connection()
+    try:
+        conn.execute("UPDATE jobs SET autopilot = ? WHERE id = ?", (status, job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def autopilot_jobs(status: str) -> list[dict]:
+    conn = get_db_connection()
+    try:
+        return [dict(row) for row in conn.execute(
+            "SELECT id, title, company, location, description, applied, fit_score FROM jobs WHERE autopilot = ? ORDER BY id", (status,))]
+    finally:
+        conn.close()
+
+
+def started_jobs() -> list[dict]:
+    """Title and company of every job the user has applied to or has an application for."""
+    conn = get_db_connection()
+    try:
+        return [dict(row) for row in conn.execute(
+            "SELECT title, company FROM jobs WHERE applied = 1 OR id IN (SELECT job_id FROM applications WHERE status != 'cancelled')")]
     finally:
         conn.close()
 

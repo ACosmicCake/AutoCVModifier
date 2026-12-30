@@ -7,6 +7,7 @@ import uuid
 
 from flask import jsonify, request, send_file
 
+from . import autopilot as autopilot_module
 from . import database
 from .autoapply import store as application_store
 from .autoapply.manager import write_text_pdf
@@ -15,7 +16,9 @@ from .cv_files import ensure_cv_pdf
 from .cv_utils import normalize_cv_data
 from .job_reader import JobReadError, fetch_job, name_job
 from .llm import DEFAULT_MODEL, LLMConfigError, LLMError, provider_status, resolve_model
+from .posting_check import find_by_pattern, parse_notes
 from .tasks import TaskManager
+from .writing_check import invented_facts
 
 OUTCOMES = ("interview", "offer", "rejected")
 PASTED_URL_PREFIX = "pasted:"
@@ -36,6 +39,9 @@ def register(app, autoapply, services):
     """Adds the workspace routes. `services` holds the helpers shared with the older endpoints in main.py."""
     tasks = TaskManager(app.config["BATCH_MAX_WORKERS"])
     app.extensions["tasks"] = tasks
+    autopilot = autopilot_module.register(app, tasks, autoapply, services)
+    if not app.config.get("TESTING"):
+        autopilot.start_schedule()
 
     def error(message, status_code):
         return jsonify({"error": message}), status_code
@@ -74,8 +80,11 @@ def register(app, autoapply, services):
         if application:
             application["tab_open"] = autoapply.tab_open(application["id"])
         job["has_cv"] = bool(cvs)
+        cv, base = latest_cv(job_id), database.get_base_cv()
+        # Older jobs were never checked by the model; patterns are instant.
+        job["posting_notes"] = find_by_pattern(job["description"]) if job["posting_notes"] is None else parse_notes(job["posting_notes"])
         return {**job, "url": public_url(job), "apply_url": database.get_job_apply_url(job_id) or "",
-                "stage": job_stage(job, application), "cvs": cvs, "cv": latest_cv(job_id),
+                "stage": job_stage(job, application), "cvs": cvs, "cv": cv, "cv_warnings": invented_facts(cv, base["content"])[:12] if cv and base else [],
                 "cover_letter": database.get_document(job_id, "cover_letter") or "", "questions": questions_for(job_id),
                 "application": application, "tailoring": job_id in tasks.busy_job_ids("tailor"),
                 "rule_violation": job_rule_violation(job, get_profile())}
@@ -110,7 +119,8 @@ def register(app, autoapply, services):
         applications = application_store.list_applications(30)
         for application in applications:
             application["tab_open"] = autoapply.tab_open(application["id"])
-        return jsonify({"tasks": tasks.all(), "applications": applications, "worker": autoapply.status()})
+        return jsonify({"tasks": tasks.all(), "applications": applications, "worker": autoapply.status(),
+                        "autopilot": autopilot.status()})
 
     # --- The user's own CV ------------------------------------------------------------
     @app.route("/api/base-cv", methods=["GET"])
@@ -325,7 +335,7 @@ def register(app, autoapply, services):
         if problem:
             return problem
         try:
-            text = services["generate_cover_letter"](cv, job["description"], current_model())
+            text = services["generate_cover_letter"](cv, services["safe_description"](job, current_model()), current_model())
         except LLMConfigError as e:
             return error(str(e), 400)
         except LLMError as e:
@@ -362,7 +372,7 @@ def register(app, autoapply, services):
         if problem:
             return problem
         try:
-            answer = services["answer_question"](cv, job["description"], question, current_model())
+            answer = services["answer_question"](cv, services["safe_description"](job, current_model()), question, current_model())
         except LLMConfigError as e:
             return error(str(e), 400)
         except LLMError as e:

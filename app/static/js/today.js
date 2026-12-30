@@ -1,5 +1,5 @@
 // Today: what needs you, what is running, and what to pick up next.
-import { $, html, plural } from './ui.js';
+import { $, html, plural, when } from './ui.js';
 import { jobById, state } from './app.js';
 
 const row = ({ title, detail, action, href, act, id, primary }) => html`<li class="row"><div class="grow"><strong>${title}</strong>
@@ -33,15 +33,24 @@ function taskRow(task) {
     return row({ title: task.label, detail, action: 'Stop', act: !task.cancelling && 'cancel-task', id: task.id });
 }
 
+/** One line about autopilot: what it did last and when it looks again. */
+function autopilotRow(autopilot) {
+    if (autopilot.running) return ''; // shown under Working now
+    if (!autopilot.enabled) {
+        return row({ title: 'Autopilot is off', detail: 'It can look for jobs on a schedule and apply to the ones that fit you.', action: 'Set up', href: '#/me/autopilot' });
+    }
+    return row({ title: `Autopilot looks again ${when(autopilot.next_run_at)}`, detail: autopilot.last_result, action: 'Run now', act: 'run-autopilot' });
+}
+
 export function renderToday() {
-    const { tasks, applications } = state.activity;
+    const { tasks, applications, autopilot } = state.activity;
     const name = (a) => [a.job_title, a.job_company].filter(Boolean).join(', ') || a.url;
     const byStage = (stage) => state.jobs.filter((job) => job.stage === stage);
 
     // The newest application per job is the one that counts.
     const latest = applications.filter((a, i) => !a.job_id || applications.findIndex((b) => b.job_id === a.job_id) === i);
     const needsYou = latest.filter((a) => ['needs_attention', 'ready_for_review'].includes(a.status)).map((a) => row({
-        title: name(a), detail: a.message, href: `#/jobs/${a.job_id}/application`,
+        title: name(a), detail: a.message?.startsWith('Form filled.') ? 'The form is filled in. Nothing has been sent.' : a.message, href: `#/jobs/${a.job_id}/application`,
         action: a.status === 'needs_attention' ? 'Open' : 'Check it', primary: true,
     }));
     const failed = latest.filter((a) => a.status === 'failed' && recent(a) && jobById(a.job_id)?.stage === 'cv_ready').map((a) => row({
@@ -65,7 +74,7 @@ export function renderToday() {
     const main = $('#simple');
     main.innerHTML = html`<div class="page"><h1>Today</h1>
         ${section('Set up', setup)}${section('Needs you', needsYou)}${section('Working now', running)}
-        ${section("Didn't go through", failed)}${section('Pick up next', next)}
-        ${!setup.length && !needsYou.length && !running.length && !failed.length && !next.length &&
+        ${section("Didn't go through", failed)}${!setup.length && section('Autopilot', [autopilotRow(autopilot)].filter(Boolean))}${section('Pick up next', next)}
+        ${!setup.length && !needsYou.length && !running.length && !failed.length && !next.length && !autopilot.enabled &&
             html`<p class="muted">You're all caught up. <button type="button" class="link" data-act="find-jobs">Find more jobs</button></p>`}</div>`;
 }

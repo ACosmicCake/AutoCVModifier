@@ -34,6 +34,16 @@ def app(tmp_path_factory):
     flask_app.extensions['autoapply'].stop()
 
 
+@pytest.fixture(autouse=True)
+def no_posting_check_calls(monkeypatch):
+    """Postings are checked by pattern only, so tests never call a model for it."""
+    from app.llm import LLMError
+
+    def refuse(*args, **kwargs):
+        raise LLMError("no model in tests")
+    monkeypatch.setattr("app.posting_check.call_llm", refuse)
+
+
 @pytest.fixture
 def client(app):
     """A test client for the app."""

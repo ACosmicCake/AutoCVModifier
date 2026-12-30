@@ -354,6 +354,16 @@ def test_answer_rules_and_checkbox_rules():
     assert plan_fields([fields[5]], {**profile, "follow_companies": True}, CV, JOB, {}, None, llm=lambda *a: {})[0]["value"] is True
 
 
+def test_missing_personal_facts_are_left_blank_not_guessed():
+    fields = [{"id": "l", "kind": "text", "label": "LinkedIn Profile"}, {"id": "p", "kind": "tel", "label": "Contact number", "required": True},
+              {"id": "s", "kind": "text", "label": "Desired salary"}, {"id": "w", "kind": "textarea", "label": "Why us?"}]
+    asked = []
+    plan = {e["id"]: e for e in plan_fields(fields, {**PROFILE, "linkedin_url": "", "phone": "", "salary_expectation": ""}, CV, JOB, {}, None,
+                                           llm=lambda fs, *a: asked.extend(f["id"] for f in fs) or {})}
+    assert asked == ["w"]
+    assert plan["p"]["value"] is None and plan["p"]["required"]  # required, so the form waits for the user
+
+
 def test_parse_bot_answers_skips_personal_details():
     text = """inputField:
   First Name: FirstName
