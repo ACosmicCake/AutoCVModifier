@@ -16,7 +16,9 @@ from .cv_files import ensure_cv_pdf
 from .cv_utils import normalize_cv_data
 from .job_reader import JobReadError, fetch_job, name_job
 from .llm import DEFAULT_MODEL, LLMConfigError, LLMError, provider_status, resolve_model
+from .posting_check import find_by_pattern, parse_notes
 from .tasks import TaskManager
+from .writing_check import invented_facts
 
 OUTCOMES = ("interview", "offer", "rejected")
 PASTED_URL_PREFIX = "pasted:"
@@ -78,8 +80,11 @@ def register(app, autoapply, services):
         if application:
             application["tab_open"] = autoapply.tab_open(application["id"])
         job["has_cv"] = bool(cvs)
+        cv, base = latest_cv(job_id), database.get_base_cv()
+        # Older jobs were never checked by the model; patterns are instant.
+        job["posting_notes"] = find_by_pattern(job["description"]) if job["posting_notes"] is None else parse_notes(job["posting_notes"])
         return {**job, "url": public_url(job), "apply_url": database.get_job_apply_url(job_id) or "",
-                "stage": job_stage(job, application), "cvs": cvs, "cv": latest_cv(job_id),
+                "stage": job_stage(job, application), "cvs": cvs, "cv": cv, "cv_warnings": invented_facts(cv, base["content"])[:12] if cv and base else [],
                 "cover_letter": database.get_document(job_id, "cover_letter") or "", "questions": questions_for(job_id),
                 "application": application, "tailoring": job_id in tasks.busy_job_ids("tailor"),
                 "rule_violation": job_rule_violation(job, get_profile())}
@@ -330,7 +335,7 @@ def register(app, autoapply, services):
         if problem:
             return problem
         try:
-            text = services["generate_cover_letter"](cv, job["description"], current_model())
+            text = services["generate_cover_letter"](cv, services["safe_description"](job, current_model()), current_model())
         except LLMConfigError as e:
             return error(str(e), 400)
         except LLMError as e:
@@ -367,7 +372,7 @@ def register(app, autoapply, services):
         if problem:
             return problem
         try:
-            answer = services["answer_question"](cv, job["description"], question, current_model())
+            answer = services["answer_question"](cv, services["safe_description"](job, current_model()), question, current_model())
         except LLMConfigError as e:
             return error(str(e), 400)
         except LLMError as e:

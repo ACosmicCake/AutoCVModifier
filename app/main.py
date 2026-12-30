@@ -40,6 +40,7 @@ from .database import (
 from .job_scraper import SUPPORTED_JOBSPY_SITES, scrape_online_jobs
 from .llm import DEFAULT_MODEL, LLMConfigError, LLMError, available_models, provider_status, resolve_model
 from .pdf_generator import generate_cv_pdf_from_json_string  # Returns True/False
+from .posting_check import inspect_posting, parse_notes, without_odd_requests
 from .workspace import register as register_workspace
 
 logger = logging.getLogger(__name__)
@@ -225,9 +226,21 @@ def create_app(test_config=None):
         """Names a job's files, so CVs for different jobs can be told apart."""
         return " ".join(part for part in (job.get('title'), job.get('company')) if part)
 
+    def posting_notes(job, model):
+        """Odd requests in a job's posting, checked once and remembered."""
+        stored = database.get_job(job['id'])['posting_notes']
+        if stored is None:
+            stored = json.dumps(inspect_posting(job['description'], model), ensure_ascii=False)
+            database.update_job(job['id'], {'posting_notes': stored})
+        return parse_notes(stored)
+
+    def safe_description(job, model):
+        """The posting without text planted to steer an AI."""
+        return without_odd_requests(job['description'], posting_notes(job, model))
+
     def tailor_for_job(job, cv_text, template, model, include_summary):
         """Tailors, renders and saves a CV for a saved job. Raises LLMError or RuntimeError."""
-        tailored = process_cv_and_jd(cv_text, job['description'], template, model, include_summary)
+        tailored = process_cv_and_jd(cv_text, safe_description(job, model), template, model, include_summary)
         if not tailored:
             raise RuntimeError("The model didn't return a usable CV. Try again, or pick another model.")
         outputs = save_outputs(tailored, cv_title(job))
@@ -712,6 +725,8 @@ def create_app(test_config=None):
         url = database.get_job_apply_url(job_id)
         if not url:
             return None, ("This job has no application link. Add one under Edit details.", 400)
+        if auto_submit and posting_notes(job, model):
+            auto_submit = False  # the posting asks for something only the user can decide on
         app_id = autoapply_store.create_application(job_id, url, cv_record['cv_filename'], auto_submit, model)
         autoapply.enqueue(app_id)
         return autoapply_store.get_application(app_id), None
@@ -823,6 +838,7 @@ def create_app(test_config=None):
         "read_template": read_template,
         "save_outputs": save_outputs,
         "cv_title": cv_title,
+        "safe_description": safe_description,
         "tailor_for_job": tailor_for_job,
         "check_apply_prerequisites": check_apply_prerequisites,
         "queue_application": queue_application,

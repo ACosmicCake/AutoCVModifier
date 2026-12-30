@@ -133,6 +133,11 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .fit { margin: 10px 0 0; max-width: 72ch; }
 .note { margin: 12px 0 0; padding: 9px 12px; background: var(--amber-wash); color: var(--amber); border-radius: var(--radius); }
 .note a { color: inherit; }
+.note p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.note p:last-child { margin: 0; }
+.note summary { cursor: pointer; }
+.note li { margin-top: 5px; overflow-wrap: anywhere; }
+details.note { margin: 0 0 12px; }
 .tabs { display: flex; gap: 22px; margin: 18px 0 20px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .tabs a { padding: 7px 0 9px; color: var(--soft); text-decoration: none; white-space: nowrap; margin-bottom: -1px; }
 .tabs a:hover { color: var(--ink); }

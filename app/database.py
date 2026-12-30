@@ -116,6 +116,7 @@ def init_db():
             "notes": "TEXT",
             "fit_score": "INTEGER",
             "fit_reason": "TEXT",
+            "posting_notes": "TEXT",  # odd requests found in the description, as JSON; NULL = not checked yet
             "autopilot": "TEXT",  # pending | done | skipped | failed
         })
         _add_missing_columns(conn, "generated_cvs", {"created_at": "TIMESTAMP"})
@@ -248,7 +249,7 @@ def get_job(job_id: int) -> dict | None:
     try:
         row = conn.execute('''
             SELECT id, title, company, location, description, url, source, date_scraped, applied, applied_at, outcome, notes,
-                   fit_score, fit_reason, autopilot
+                   fit_score, fit_reason, autopilot, posting_notes
             FROM jobs WHERE id = ?
         ''', (job_id,)).fetchone()
         return dict(row) if row else None
@@ -376,9 +377,11 @@ def search_job_ids(text: str) -> list[int]:
 
 def update_job(job_id: int, fields: dict) -> bool:
     """Updates a job's editable columns. Raises sqlite3.IntegrityError if the URL belongs to another job."""
-    allowed = {k: v for k, v in fields.items() if k in ("title", "company", "location", "description", "url", "notes", "outcome")}
+    allowed = {k: v for k, v in fields.items() if k in ("title", "company", "location", "description", "url", "notes", "outcome", "posting_notes")}
     if not allowed:
         return True
+    if "description" in allowed and "posting_notes" not in allowed:
+        allowed["posting_notes"] = None  # a changed description has to be checked again
     conn = get_db_connection()
     try:
         cursor = conn.execute(f"UPDATE jobs SET {', '.join(f'{k} = ?' for k in allowed)} WHERE id = ?", (*allowed.values(), job_id))

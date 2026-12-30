@@ -20,6 +20,7 @@ from datetime import datetime
 from .. import database
 from ..cv_files import ensure_cv_pdf
 from ..cv_utils import generate_cover_letter
+from ..posting_check import find_by_pattern, parse_notes, without_odd_requests
 from . import store
 from .engine import (ApplyContext, ApplyFailed, Cancelled, Engine, MarkedSubmitted, NeedsManualStep, SUBMIT_RE,
                      BARE_APPLY_RE, fill_field, find_button, is_confirmation, snapshot)
@@ -360,6 +361,9 @@ class AutoApplyManager:
         person = re.sub(r"[^A-Za-z0-9]+", "_", f"{profile.get('first_name', '')} {profile.get('last_name', '')}").strip("_") or "Resume"
         resume_path = os.path.join(uploads, f"{person}_Resume.pdf")  # what recruiters see, not our internal file name
         shutil.copyfile(pdf_path, resume_path)
+
+        notes = parse_notes(job.get("posting_notes")) or find_by_pattern(job.get("description"))
+        job = {**job, "description": without_odd_requests(job.get("description"), notes)}
 
         def cover_letter_factory():
             # A letter already saved for this job is the one the user approved, so it's the one sent.

@@ -190,6 +190,11 @@ function nextStep(job) {
     return '';
 }
 
+const NOTES = {
+    ai_trap: 'This posting has text meant to catch AI tools:', reader_test: 'This posting asks applicants for something unusual:',
+    no_ai: 'This employer has a rule about using AI:',
+};
+
 function renderDetail() {
     const { job, tab } = current;
     if (!job) return;
@@ -206,6 +211,8 @@ function renderDetail() {
                 <button type="button" data-act="${job.applied ? 'mark-not-applied' : 'mark-applied'}">${job.applied ? 'Mark as not applied' : 'Mark as applied'}</button>
                 <button type="button" class="danger-text" data-act="delete-job">Delete job</button></div></details></div></div>
         ${job.fit_reason && html`<p class="fit">${job.fit_score !== null && html`<strong>${job.fit_score}% fit.</strong>`} ${job.fit_reason}</p>`}
+        ${job.posting_notes.length > 0 && html`<div class="note">${job.posting_notes.map((n) => html`<p><strong>${NOTES[n.kind]}</strong> “${n.quote}”</p>`)}
+            <p>The AI ignores this. ${job.posting_notes.some((n) => n.kind !== 'ai_trap') ? 'Decide yourself whether to do what it asks before you send anything.' : ''} This application always waits for you.</p></div>`}
         ${job.rule_violation && ['saved', 'cv_ready'].includes(job.stage) && html`<p class="note">Your job rules skip this one: ${job.rule_violation}. <a href="#/me/rules">Change rules</a></p>`}
         <nav class="tabs" aria-label="Job">${Object.entries(TABS).map(([key, label]) =>
             html`<a href="#/jobs/${job.id}/${key}" ${key === tab && html`aria-current="page"`}>${label}</a>`)}</nav></header>`;
@@ -213,7 +220,7 @@ function renderDetail() {
     // Never replace something the user is in the middle of editing.
     const typing = $('#tab')?.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
     const sameView = $('#tab')?.dataset.view === `${job.id}/${tab}`;
-    if (sameView && (current.dirty || typing)) {
+    if (sameView && (current.dirty || typing || $('#cv-form'))) {
         $('.detail-head', detail).outerHTML = head;
         return;
     }
@@ -271,6 +278,8 @@ function cvTab(el, job) {
             <span class="grow"></span>
             <button type="button" class="btn" data-act="edit-cv">Edit</button>
             <a class="btn" id="cv-download" href="/api/cvs/${newest.id}/pdf?download">Download PDF</a></div>
+        ${job.cv_warnings.length > 0 && html`<details class="note" open><summary>Check ${plural(job.cv_warnings.length, 'thing')} that ${job.cv_warnings.length === 1 ? "isn't" : "aren't"} in your own CV</summary>
+            <ul>${job.cv_warnings.map((w) => html`<li>${w}</li>`)}</ul></details>`}
         <iframe id="cv-frame" title="CV preview" src="/api/cvs/${newest.id}/pdf#toolbar=0&navpanes=0&view=FitH"></iframe>`;
     $('#cv-version')?.addEventListener('change', (event) => {
         const id = event.target.value;
